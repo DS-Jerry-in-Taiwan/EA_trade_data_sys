@@ -171,7 +171,38 @@ class MT5ExecutionAdapter:
             snapshot.mapping_digest,
             snapshot.session_fingerprint,
             snapshot.session_generation,
+            getattr(snapshot, "provider", None),
+            getattr(snapshot, "config_revision", None),
         )
+
+    def entry_routing_binding(self, logical_symbol, session=None):
+        """Capture exact selected mapping evidence for a routed entry/grant."""
+        snapshot = self._mapping_snapshot()
+        routing = getattr(self.client, "_symbol_routing", None)
+        if snapshot is None:
+            if routing is not None:
+                raise ExecutionError("mapping_session_transition", "Selected symbol mapping is not initialized", status=503)
+            return None
+        if getattr(snapshot, "provider", None) is None:
+            if routing is not None:
+                raise ExecutionError("mapping_session_transition", "Provider evidence is incomplete", status=503)
+            return None
+        native = snapshot.mapping.get(logical_symbol)
+        status = self.session_status(refresh=True)
+        if (not native or not snapshot.valid or not snapshot.bound_to(
+                (status.get("fingerprint") or {}).get("id"), status.get("generation"))):
+            raise ExecutionError("mapping_session_transition", "Selected symbol mapping is unavailable", status=503)
+        if session is not None and (
+                session.get("generation") != status.get("generation")
+                or session.get("fingerprint") != (status.get("fingerprint") or {}).get("id")):
+            raise ExecutionError("authorization_session_changed", "Verified session changed during mapping selection", status=403)
+        return {
+            "provider": snapshot.provider,
+            "config_revision": snapshot.config_revision,
+            "mapping_digest": snapshot.mapping_digest,
+            "catalog_digest": snapshot.catalog_digest,
+            "native_symbol": native,
+        }
 
     def _check_mapping_snapshot(self, snapshot, logical_symbol, native, status):
         """Ensure a quote is tied to one valid account-scoped symbol mapping."""
@@ -516,6 +547,11 @@ class MT5ExecutionAdapter:
                     "catalog_digest": mapping_serialized_snapshot.catalog_digest,
                     "mapping_digest": mapping_serialized_snapshot.mapping_digest,
                 }
+                if getattr(mapping_serialized_snapshot, "provider", None) is not None:
+                    result["mapping_snapshot"].update(
+                        provider=mapping_serialized_snapshot.provider,
+                        config_revision=mapping_serialized_snapshot.config_revision,
+                    )
             return result
 
         return self._call(observe)
@@ -582,6 +618,11 @@ class MT5ExecutionAdapter:
             record = self.idempotency_store.get_by_correlation_token(getattr(order, "comment", ""))
             if record is not None:
                 self.validate_recovery_session(record)
+                binding = (record.payload or {}).get("routing_binding")
+                if binding is not None:
+                    if binding.get("native_symbol") != getattr(order, "symbol", None):
+                        raise contract_error()
+                    result["intent"]["symbol"] = record.payload["intent"]["symbol"]
                 result = restore_order_intent(result, record)
         return validate_order(result)
 
@@ -637,7 +678,8 @@ class MT5ExecutionAdapter:
             raise contract_error()
         return [{
             "position_id": _source_ticket(getattr(item, "ticket", None), "position"),
-            "symbol": self._logical_symbol(getattr(item, "symbol", "")),
+            "symbol": (item.symbol if getattr(self.client, "_symbol_routing", None) is not None
+                       else self._logical_symbol(getattr(item, "symbol", ""))),
             "direction": 1 if getattr(item, "type", None) == 0 else -1,
             "status": "open", "volume": decimal_wire(getattr(item, "volume", None)),
             "entry_price": decimal_wire(getattr(item, "price_open", None)),
@@ -788,8 +830,8 @@ class MT5ExecutionAdapter:
         except (KeyError, TypeError, ValueError):
             raise self._scope_error() from None
 
-    def exposure_scope(self, client_order_id, order_id, logical_symbol, volume):
-        native = self._resolve(logical_symbol)
+    def exposure_scope(self, client_order_id, order_id, logical_symbol, volume, *, native_symbol=None):
+        native = native_symbol if native_symbol is not None else self._resolve(logical_symbol)
         scope = {"client_order_id": client_order_id, "order_id": str(order_id),
                  "symbol": native, "volume": decimal_wire(volume)}
         def discover(mt5):
@@ -804,9 +846,10 @@ class MT5ExecutionAdapter:
         self._call(discover)
         return scope
 
-    def cancel_scope(self, client_order_id, order_id, logical_symbol, volume):
+    def cancel_scope(self, client_order_id, order_id, logical_symbol, volume, *, native_symbol=None):
         scope = {"client_order_id": client_order_id, "order_id": str(order_id),
-                 "symbol": self._resolve(logical_symbol), "volume": decimal_wire(volume)}
+                 "symbol": native_symbol if native_symbol is not None else self._resolve(logical_symbol),
+                 "volume": decimal_wire(volume)}
         self._call(lambda mt5: self._validate_exposure(mt5, scope, operation="cancel"))
         return scope
 
@@ -831,7 +874,7 @@ class MT5ExecutionAdapter:
         if authorization_check is not None:
             authorization_check(mt5)
 
-    def send_once(self, request, *, expected_session=None, before_send=None, expected_empty_symbol=None, final_authorization=None):
+    def send_once(self, request, *, expected_session=None, before_send=None, expected_empty_symbol=None, final_authorization=None, expected_mapping_binding=None):
         invoked = False
 
         def send(mt5):
@@ -853,6 +896,13 @@ class MT5ExecutionAdapter:
                 before_send(mt5)
             if expected_session is not None:
                 self._validate_session_status(expected_session, self._fresh_mutation_status(mt5))
+            if expected_mapping_binding is not None:
+                current = self.entry_routing_binding(
+                    expected_mapping_binding.get("logical_symbol"), expected_session
+                )
+                expected = {key: value for key, value in expected_mapping_binding.items() if key != "logical_symbol"}
+                if current != expected or request.get("symbol") != expected.get("native_symbol"):
+                    raise ExecutionError("authorization_provider_changed", "Selected symbol provider changed before send", status=403)
             if final_authorization is not None:
                 final_authorization(mt5)
             invoked = True

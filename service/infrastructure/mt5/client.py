@@ -41,6 +41,7 @@ class MT5Client:
         self._lock = threading.RLock()
         self._connector_factory = connector_factory
         self._settings = settings
+        self._symbol_routing = getattr(settings, "symbol_routing", None)
         self._resolver_factory = resolver_factory
         self._symbol_aliases = dict(symbol_aliases or {})
         self._session_guard = session_guard or AccountSessionGuard()
@@ -51,6 +52,7 @@ class MT5Client:
         self._session_monitor_stop = threading.Event()
         self._session_monitor_thread = None
         self._session_snapshot = self._session_guard.status()
+        self._published_mapping = None
         self._connector = None
         self._mt5 = None
         self._resolver = None
@@ -201,9 +203,20 @@ class MT5Client:
         with self._session_snapshot_lock:
             return dict(self._session_snapshot)
 
+    @property
+    def published_mapping(self):
+        """Read the immutable mapping without waiting for a running MT5 call."""
+        with self._session_snapshot_lock:
+            if not self._session_snapshot.get("ready"):
+                return None
+            return self._published_mapping
+
     def _publish_session_status_unsafe(self):
         with self._session_snapshot_lock:
             self._session_snapshot = self._session_guard.status()
+            self._published_mapping = (
+                getattr(self._resolver, "snapshot", None) if self._mt5 is not None else None
+            )
 
     def _mark_session_refreshing(self):
         with self._session_snapshot_lock:
@@ -239,7 +252,9 @@ class MT5Client:
             try:
                 with self._lock:
                     try:
-                        self._ensure_connected_unsafe()
+                        connected = self._ensure_connected_unsafe()
+                        if connected and self._symbol_routing is not None and self._resolver is None:
+                            self.init_resolver(())
                     except Exception:
                         self._session_guard.mark_disconnected()
                     self._publish_session_status_unsafe()
@@ -326,6 +341,16 @@ class MT5Client:
         with self._lock:
             self._reset_unsafe()
 
+    def _resolver_scope(self, configured_symbols):
+        if self._symbol_routing is None:
+            return tuple(configured_symbols)
+        # Data, workers and Execution can request different subsets. Their
+        # snapshots must attest the same configured scope in explicit mode.
+        return tuple(dict.fromkeys((
+            *self._settings.tick_service.symbols,
+            *(item.name for item in self._settings.history_service.symbols),
+        )))
+
     def init_resolver(self, configured_symbols):
         """初始化 SymbolResolver，建立 symbol 對照表。
 
@@ -340,9 +365,10 @@ class MT5Client:
                         "MT5 account session transition requires reconciliation"
                     )
                 raise ConnectionError("MT5 account session is not ready")
-            self._resolver_symbols = tuple(configured_symbols)
+            self._resolver_symbols = self._resolver_scope(configured_symbols)
             self._resolver = self._create_resolver_unsafe()
             self._initialize_resolver_unsafe(self._resolver)
+            self._publish_session_status_unsafe()
 
     def _session_binding_unsafe(self):
         status = self._session_guard.status()
@@ -376,6 +402,8 @@ class MT5Client:
 
         if self._resolver_factory is not None:
             return self._resolver_factory()
+        if self._symbol_routing is not None:
+            return SymbolResolver(symbol_routing=self._symbol_routing)
         if self._symbol_aliases:
             return SymbolResolver(broker_aliases=self._symbol_aliases)
         return SymbolResolver()
@@ -450,7 +478,7 @@ class MT5Client:
         """在 reset() 重連後重新初始化 resolver。"""
         with self._lock:
             if configured_symbols is not None:
-                self._resolver_symbols = tuple(configured_symbols)
+                self._resolver_symbols = self._resolver_scope(configured_symbols)
             if self._mt5 is not None:
                 self._refresh_resolver_unsafe()
 

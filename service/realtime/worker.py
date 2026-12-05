@@ -59,11 +59,34 @@ class TickService:
         if identity is None:
             return None
         identity['session_epoch'] = self.session_epoch
+        evidence = self._routing_evidence()
+        if evidence is not None:
+            identity.update(evidence)
         self._last_session_identity = identity
         return identity
 
+    def _routing_evidence(self):
+        routing = getattr(self.mt5_client, '_symbol_routing', None)
+        if routing is None:
+            return None
+        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
+        if snapshot is None:
+            return None
+        return {
+            'provider': snapshot.provider,
+            'config_revision': snapshot.config_revision,
+            'mapping_digest': snapshot.mapping_digest,
+            'catalog_digest': snapshot.catalog_digest,
+        }
+
     def _publish_status(self, state, **details):
         try:
+            identity = self._session_identity()
+            if identity is not None:
+                details.update({key: identity[key] for key in (
+                    'session_fingerprint', 'session_generation', 'provider',
+                    'config_revision', 'mapping_digest', 'catalog_digest')
+                    if key in identity})
             return atomic_write_status(
                 self.status_path, 'tick_service', state, symbols=self.symbols, **details
             )
@@ -83,6 +106,10 @@ class TickService:
             if resolver and resolver.unresolved:
                 print(f'[TickService] WARNING: Unresolved symbols: {resolver.unresolved}')
         identity = self._session_identity()
+        if getattr(self.mt5_client, '_symbol_routing', None) is not None and (
+                identity is None or any(key not in identity for key in (
+                    'provider', 'config_revision', 'mapping_digest', 'catalog_digest'))):
+            return {}, False
         result = {}
         for symbol in self.symbols:
             try:
@@ -133,7 +160,8 @@ class TickService:
             return None
         return {
             key: first[key]
-            for key in ('session_fingerprint', 'session_generation', 'session_epoch')
+            for key in ('session_fingerprint', 'session_generation', 'session_epoch',
+                        'provider', 'config_revision', 'mapping_digest', 'catalog_digest')
             if key in first
         } or None
 

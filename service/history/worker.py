@@ -135,10 +135,16 @@ class HistoryService:
             'updated_at': datetime.now(timezone.utc).isoformat(),
             'provenance_id': self.provenance_id,
         }
-        current_identity = self._session_identity()
+        current_identity = None if self._history_call_running() else self._session_identity()
         if current_identity is not None:
             status['session_fingerprint'] = current_identity['session_fingerprint']
         status.update(details)
+        routing = getattr(self.mt5_client, '_symbol_routing', None)
+        snapshot = (getattr(self.mt5_client, 'mapping_snapshot', None)
+                    if routing is not None and not self._history_call_running() else None)
+        if snapshot is not None:
+            status.update({key: getattr(snapshot, key) for key in (
+                'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
         self.sync_status[(symbol, timeframe)] = status
         return status
 
@@ -149,10 +155,17 @@ class HistoryService:
     def _publish_status(self, state, **details):
         heartbeat_at = datetime.now(timezone.utc).isoformat()
         sync = self.get_sync_status()
-        current_identity = self._session_identity()
+        current_identity = None if self._history_call_running() else self._session_identity()
         if current_identity is not None:
             details.setdefault('session_fingerprint', current_identity['session_fingerprint'])
             details.setdefault('session_generation', current_identity['session_generation'])
+        routing = getattr(self.mt5_client, '_symbol_routing', None)
+        snapshot = (getattr(self.mt5_client, 'mapping_snapshot', None)
+                    if routing is not None and not self._history_call_running() else None)
+        if routing is not None:
+            if snapshot is not None:
+                details.update({key: getattr(snapshot, key) for key in (
+                    'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
         try:
             return atomic_write_status(
                 self.status_path, 'history_service', state,
@@ -186,10 +199,22 @@ class HistoryService:
                 status = getter(refresh=False)
             except TypeError:
                 status = getter()
-            return session_identity(status)
+            identity = session_identity(status)
+            return self._with_mapping_evidence(identity)
         guard = getattr(self.mt5_client, 'session_guard', None)
         status = guard.status() if callable(getattr(guard, 'status', None)) else None
-        return session_identity(status)
+        return self._with_mapping_evidence(session_identity(status))
+
+    def _with_mapping_evidence(self, identity):
+        if (identity is None or getattr(self.mt5_client, '_symbol_routing', None) is None
+                or self._history_call_running()):
+            return identity
+        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
+        if snapshot is None:
+            return identity
+        identity.update({key: getattr(snapshot, key) for key in (
+            'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
+        return identity
 
     def _history_call_running(self):
         return self._inflight_future is not None and not self._inflight_future.done()
@@ -575,6 +600,25 @@ class HistoryService:
         if os.path.exists(manifest_path):
             os.unlink(manifest_path)
 
+    def _cache_matches_provider(self, filepath):
+        """Only reuse routed cache bytes published for this exact selection."""
+        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
+        if snapshot is None:
+            return False
+        try:
+            with open(f'{self._ready_path(filepath)}.meta', encoding='utf-8') as source:
+                manifest = json.load(source)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            return False
+        expected = {
+            'provider': snapshot.provider,
+            'config_revision': snapshot.config_revision,
+            'mapping_digest': snapshot.mapping_digest,
+            'catalog_digest': snapshot.catalog_digest,
+            'session_fingerprint': snapshot.session_fingerprint,
+        }
+        return all(manifest.get(key) == value for key, value in expected.items())
+
     def _publish_cache(self, filepath, broker_symbol):
         cls = type(self)
         directory = os.path.dirname(filepath) or '.'
@@ -713,6 +757,20 @@ class HistoryService:
                     fcntl.flock(writer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     old_df = pd.read_csv(filepath) if os.path.exists(filepath) else None
                     cached_source = None
+                    if old_df is not None and getattr(self.mt5_client, '_symbol_routing', None) is not None:
+                        if not self._cache_matches_provider(filepath):
+                            self._invalidate_cache(filepath)
+                            old_df = None
+                    elif old_df is not None:
+                        try:
+                            with open(f'{self._ready_path(filepath)}.meta', encoding='utf-8') as source:
+                                prior_manifest = json.load(source)
+                        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                            prior_manifest = {}
+                        if any(key in prior_manifest for key in (
+                                'provider', 'config_revision', 'mapping_digest')):
+                            self._invalidate_cache(filepath)
+                            old_df = None
                     if old_df is not None:
                         source_values = (
                             old_df['source_symbol']

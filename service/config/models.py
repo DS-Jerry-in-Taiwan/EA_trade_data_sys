@@ -58,6 +58,44 @@ def _symbol_aliases(value: Any) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
+class SymbolRoutingSettings:
+    """Explicit, session-bound provider table for logical symbols."""
+
+    provider: str
+    config_revision: str
+    session_fingerprint: str
+    providers: dict[str, dict[str, str]]
+
+    @classmethod
+    def from_value(cls, value: Any) -> "SymbolRoutingSettings | None":
+        if value is None:
+            return None
+        if not isinstance(value, Mapping):
+            raise ValueError("symbol_routing must be a mapping")
+        provider = value.get("provider")
+        revision = value.get("config_revision")
+        fingerprint = value.get("session_fingerprint")
+        raw_providers = value.get("providers")
+        if any(not isinstance(item, str) or not item or item != item.strip()
+               for item in (provider, revision, fingerprint)):
+            raise ValueError("symbol_routing requires exact provider, config_revision and session_fingerprint strings")
+        if not isinstance(raw_providers, Mapping) or not raw_providers:
+            raise ValueError("symbol_routing.providers must be a non-empty mapping")
+        providers = {}
+        for name, table in raw_providers.items():
+            if (not isinstance(name, str) or not name or name != name.strip()
+                    or not isinstance(table, Mapping) or not table
+                    or any(not isinstance(logical, str) or not logical or logical != logical.strip()
+                           or not isinstance(native, str) or not native or native != native.strip()
+                           for logical, native in table.items())):
+                raise ValueError("symbol_routing.providers must map provider ids to exact symbol tables")
+            providers[name] = dict(table)
+        if provider not in providers:
+            raise ValueError("symbol_routing.provider must select a configured provider")
+        return cls(provider, revision, fingerprint, providers)
+
+
+@dataclass(frozen=True)
 class ConnectionSettings:
     # ``terminal`` attaches to the account already selected in the MT5 GUI.
     # ``managed`` is intentionally opt-in because it reads the private
@@ -282,6 +320,7 @@ class Settings:
     api_gateway: ApiGatewaySettings = field(default_factory=ApiGatewaySettings)
     trade_query: TradeQuerySettings = field(default_factory=TradeQuerySettings)
     symbol_aliases: dict[str, str] = field(default_factory=dict)
+    symbol_routing: SymbolRoutingSettings | None = None
 
     @classmethod
     def from_mapping(
@@ -305,6 +344,7 @@ class Settings:
                 _section(raw, "trade_query")
             ),
             symbol_aliases=_symbol_aliases(raw.get("symbol_aliases", {})),
+            symbol_routing=SymbolRoutingSettings.from_value(raw.get("symbol_routing")),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -314,6 +354,8 @@ class Settings:
         result["history_service"]["symbols"] = [
             item.as_legacy_dict() for item in self.history_service.symbols
         ]
+        if self.symbol_routing is not None:
+            result["symbol_routing"] = asdict(self.symbol_routing)
         return result
 
     def get(self, name: str, default: Any = None) -> Any:

@@ -173,3 +173,34 @@ def test_claim_without_order_record_never_sends_after_reopen(setup):
     response = client.post("/api/v1/orders", json=submit_payload(), headers=headers)
     assert response.status_code == 409
     assert adapter.send_count == 0
+
+
+def test_withdrawn_peer_blocks_routed_entry_at_final_authorization(setup, monkeypatch):
+    client, headers, adapter, context = setup
+    store = context.authorization_store
+    with store._connect() as db:
+        import json
+        artifact = json.loads(db.execute("SELECT artifact FROM demo_authorization").fetchone()[0])
+    binding = {"provider": "native", "config_revision": "v1", "mapping_digest": "map",
+               "catalog_digest": "catalog", "native_symbol": "XAUUSDm"}
+    store.provision(dict(artifact, authorization_id="routed", **binding))
+    headers["X-Execution-Authorization"] = "routed"
+    monkeypatch.setattr(adapter, "entry_routing_binding", lambda *args: binding, raising=False)
+    peer = {"ready": True}
+    monkeypatch.setattr("service.execution.app.observe_provider_mapping", lambda *args: dict(peer))
+    preflight = adapter.preflight
+
+    def change_peer(payload):
+        peer["ready"] = False
+        return preflight(payload)
+
+    def synthetic_send(request, *, final_authorization, **kwargs):
+        final_authorization(None)
+        pytest.fail("final authorization must fail before broker send")
+
+    monkeypatch.setattr(adapter, "preflight", change_peer)
+    monkeypatch.setattr(adapter, "send_once", synthetic_send)
+    response = client.post("/api/v1/orders", json=submit_payload(), headers=headers)
+    assert response.status_code == 503
+    assert response.json["error"]["code"] == "provider_not_ready"
+    assert adapter.send_count == 0
