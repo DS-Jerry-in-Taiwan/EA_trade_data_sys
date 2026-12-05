@@ -327,6 +327,16 @@ class MT5Client:
         with self._lock:
             self._reset_unsafe()
 
+    def _resolver_scope(self, configured_symbols):
+        if self._symbol_routing is None:
+            return tuple(configured_symbols)
+        # Data, workers and Execution can request different subsets. Their
+        # snapshots must attest the same configured scope in explicit mode.
+        return tuple(dict.fromkeys((
+            *self._settings.tick_service.symbols,
+            *(item.name for item in self._settings.history_service.symbols),
+        )))
+
     def init_resolver(self, configured_symbols):
         """初始化 SymbolResolver，建立 symbol 對照表。
 
@@ -341,7 +351,7 @@ class MT5Client:
                         "MT5 account session transition requires reconciliation"
                     )
                 raise ConnectionError("MT5 account session is not ready")
-            self._resolver_symbols = tuple(configured_symbols)
+            self._resolver_symbols = self._resolver_scope(configured_symbols)
             self._resolver = self._create_resolver_unsafe()
             self._initialize_resolver_unsafe(self._resolver)
 
@@ -453,7 +463,7 @@ class MT5Client:
         """在 reset() 重連後重新初始化 resolver。"""
         with self._lock:
             if configured_symbols is not None:
-                self._resolver_symbols = tuple(configured_symbols)
+                self._resolver_symbols = self._resolver_scope(configured_symbols)
             if self._mt5 is not None:
                 self._refresh_resolver_unsafe()
 

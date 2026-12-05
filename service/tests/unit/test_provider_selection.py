@@ -83,3 +83,33 @@ def test_legacy_settings_keep_resolver_metadata_empty():
     resolver.initialize(Catalog("XAUUSDm"), ["XAUUSDm"])
     assert resolver.snapshot.provider is None
     assert resolver.snapshot.config_revision is None
+
+
+def test_data_and_execution_clients_build_the_same_scope_from_different_subsets():
+    from service.infrastructure.mt5.client import MT5Client
+    from service.infrastructure.mt5.session import AccountSessionGuard
+
+    info = SimpleNamespace(login=123, server="Synthetic Demo", trade_mode=0)
+    guard = AccountSessionGuard()
+    status = guard.observe_account_info(info, demo_trade_mode=0, real_trade_mode=2)
+    selected = routing(fingerprint=status["fingerprint"]["id"])
+    selected["providers"]["native"]["EURUSDm"] = "EURUSDm"
+    settings = Settings.from_mapping({
+        "symbol_routing": selected,
+        "tick_service": {"symbols": ["XAUUSDm"]},
+        "history_service": {"symbols": [{"name": "EURUSDm", "timeframes": ["M5"]}]},
+    }, environ={})
+    terminal = Catalog("XAUUSDm", "EURUSDm")
+    terminal.account_info = lambda: info
+    connector = SimpleNamespace(connect=lambda: terminal)
+    snapshots = []
+    for requested in (["XAUUSDm"], ["EURUSDm"]):
+        client = MT5Client(settings=settings, connector_factory=lambda **_: connector)
+        try:
+            assert client.ensure_connected()
+            client.init_resolver(requested)
+            snapshots.append(client.mapping_snapshot)
+        finally:
+            client.shutdown()
+    assert snapshots[0].mapping_digest == snapshots[1].mapping_digest
+    assert dict(snapshots[0].mapping) == {"XAUUSDm": "XAUUSDm", "EURUSDm": "EURUSDm"}
