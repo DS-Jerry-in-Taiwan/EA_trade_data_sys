@@ -8,6 +8,7 @@ from service.config import Settings, load_settings
 from service.infrastructure.ipc.tick_protocol import DEFAULT_SOCKET_PATH, PROTOCOL_VERSION
 from service.infrastructure.mt5.client import MT5Client
 from service.infrastructure.mt5.session import session_identity
+from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
 from service.infrastructure.status.component_status import atomic_write_status
 from service.config.time import normalize_mt5_epoch
 from service.realtime.publisher import TickPublisher
@@ -100,7 +101,11 @@ class TickService:
             self._resolver_initialized = False
             return {}, False
         if not self._resolver_initialized:
-            self.mt5_client.init_resolver(self.symbols)
+            try:
+                self.mt5_client.init_resolver(self.symbols)
+            except SymbolResolutionError as exc:
+                print(f'[TickService] Resolver initialization failed: {exc}')
+                return {}, False
             self._resolver_initialized = True
             resolver = getattr(self.mt5_client, '_resolver', None)
             if resolver and resolver.unresolved:
@@ -139,6 +144,9 @@ class TickService:
                     if identity is not None:
                         result[symbol].update(identity)
                     print(f'[{datetime.now()}] {symbol}: Bid={tick.bid}, Ask={tick.ask}')
+            except SymbolResolutionError as exc:
+                print(f'[{datetime.now()}] Error fetching {symbol}: {exc}')
+                return {}, False
             except Exception as exc:
                 print(f'[{datetime.now()}] Error fetching {symbol}: {exc}')
                 self.mt5_client.reset()

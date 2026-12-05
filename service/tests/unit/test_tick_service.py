@@ -1,18 +1,10 @@
 import json
 import socket
-import sys
 import threading
 import time
-import types
 from types import SimpleNamespace
 
 import yaml
-
-# Unit tests must not import the optional pymt5linux transport.
-connection_manager = types.ModuleType("core.connection_manager")
-connection_manager.MT5Connector = object
-connection_manager.close_mt5_connection = lambda mt5: None
-sys.modules.setdefault("core.connection_manager", connection_manager)
 
 from service.infrastructure.ipc.tick_protocol import PROTOCOL_VERSION, _ClientChannel
 from service.realtime.publisher import TickPublisher

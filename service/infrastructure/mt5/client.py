@@ -13,6 +13,7 @@ from service.infrastructure.mt5.session import (
     AccountSessionGuard,
     AccountSessionTransition,
 )
+from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
 
 
 class MT5Client:
@@ -89,6 +90,9 @@ class MT5Client:
             generation = self._session_guard.generation
             try:
                 result = func(self._mt5)
+            except SymbolResolutionError:
+                self._publish_session_status_unsafe()
+                raise
             except Exception:
                 self._reset_unsafe()
                 raise
@@ -161,7 +165,11 @@ class MT5Client:
 
     @staticmethod
     def _close_connection(mt5, connector):
-        close_mt5_connection(mt5)
+        release = getattr(connector, 'release', None)
+        if callable(release):
+            release(mt5)
+        else:
+            close_mt5_connection(mt5)
         close = getattr(connector, 'close', None)
         if callable(close):
             try:
@@ -410,8 +418,6 @@ class MT5Client:
 
     def resolve(self, logical_name):
         """Return a catalog-validated broker name or fail closed."""
-        from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
-
         with self._lock:
             if self._mt5 is None or self._resolver is None:
                 raise SymbolResolutionError(logical_name, "resolver_not_initialized")
@@ -420,8 +426,6 @@ class MT5Client:
 
     def logical_symbol(self, broker_name):
         """Normalize a broker result using the current account's mapping."""
-        from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
-
         with self._lock:
             if self._mt5 is None or self._resolver is None:
                 raise SymbolResolutionError(broker_name, "resolver_not_initialized")
@@ -434,7 +438,6 @@ class MT5Client:
             return
         fingerprint, generation = self._session_binding_unsafe()
         if not snapshot.bound_to(fingerprint, generation):
-            from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
             raise SymbolResolutionError(symbol, "mapping_session_mismatch")
 
     @property

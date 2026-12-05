@@ -1,7 +1,4 @@
-import importlib
 import json
-import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -57,12 +54,10 @@ class DynamicRemoteAttributeMT5(RealisticPymt5linuxMT5):
 
 
 @pytest.fixture
-def connection_manager(monkeypatch):
-    pymt5linux = types.ModuleType('pymt5linux')
-    pymt5linux.MetaTrader5 = object
-    monkeypatch.setitem(sys.modules, 'pymt5linux', pymt5linux)
-    sys.modules.pop('core.connection_manager', None)
-    return importlib.import_module('core.connection_manager')
+def connection_manager():
+    from core import connection_manager
+
+    return connection_manager
 
 
 def test_connector_uses_injected_settings_without_loading_configuration(
@@ -267,9 +262,14 @@ def test_resolution_failure_does_not_attempt_another_host(
     assert attempts == [('mt5-server', 8001)]
 
 
+@pytest.mark.parametrize(('mode', 'shutdown_calls'), [('terminal', 0), ('managed', 1)])
 def test_initialization_failure_closes_partial_client(
-    connection_manager, config_files, monkeypatch
+    connection_manager, config_files, monkeypatch, mode, shutdown_calls
 ):
+    settings_path, _ = config_files
+    settings = yaml.safe_load(settings_path.read_text())
+    settings['connection']['mode'] = mode
+    settings_path.write_text(yaml.safe_dump(settings))
     mt5 = RealisticPymt5linuxMT5(initialize_result=False)
     monkeypatch.setattr(
         connection_manager.socket, 'getaddrinfo', lambda *args, **kwargs: [(object(),)]
@@ -279,7 +279,7 @@ def test_initialization_failure_closes_partial_client(
     with pytest.raises(ConnectionError, match='MT5 initialization failed for mt5-server:8001'):
         make_connector(connection_manager, config_files).connect()
 
-    assert mt5.shutdown_calls == 1
+    assert mt5.shutdown_calls == shutdown_calls
     assert mt5.transport.close_calls == 1
 
 
@@ -335,3 +335,52 @@ def test_production_settings_have_no_fixed_ip_or_fallback_hosts():
     assert settings['connection']['port'] == 8001
     assert 'fallback_hosts' not in settings['connection']
     assert '172.21.0.' not in raw_settings
+
+
+def test_terminal_client_transport_failure_reconnects_without_interrupting_peer(
+    connection_manager, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from service.config.models import Settings
+    from service.infrastructure.mt5.client import MT5Client
+
+    account = SimpleNamespace(login=123, server='Synthetic Demo', trade_mode=0)
+    terminal = SimpleNamespace(account=account)
+
+    class AttachedMT5(RealisticPymt5linuxMT5):
+        def account_info(self):
+            return terminal.account
+
+        def symbol_info_tick(self, name):
+            raise OSError('broken RPC stream')
+
+        def shutdown(self):
+            super().shutdown()
+            terminal.account = None
+
+    first, peer_transport, replacement = (AttachedMT5() for _ in range(3))
+    transports = iter((first, peer_transport, replacement))
+    monkeypatch.setattr(
+        connection_manager.socket, 'getaddrinfo', lambda *args, **kwargs: [(object(),)]
+    )
+    monkeypatch.setattr(connection_manager, 'MetaTrader5', lambda **kwargs: next(transports))
+    settings = Settings.from_mapping({}, environ={})
+    worker = MT5Client(connection_manager.MT5Connector, settings=settings)
+    peer = MT5Client(connection_manager.MT5Connector, settings=settings)
+    assert worker.ensure_connected() and peer.ensure_connected()
+    peer_before = peer.session_status()
+
+    with pytest.raises(OSError, match='broken RPC stream'):
+        worker.call(lambda mt5: mt5.symbol_info_tick('XAUUSDm'))
+
+    assert first.transport.close_calls == 1
+    assert first.shutdown_calls == 0
+    assert peer.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    assert peer.session_status() == peer_before
+    assert worker.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    worker.shutdown()
+    assert replacement.transport.close_calls == 1
+    assert replacement.shutdown_calls == 0
+    assert peer.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    peer.shutdown()
