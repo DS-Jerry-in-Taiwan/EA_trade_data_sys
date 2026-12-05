@@ -21,10 +21,21 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def selected_health(body, expected_provider, expected_revision):
+def selected_health(body, expected_provider, expected_revision, identity):
     if not isinstance(body, dict):
         return None
-    data = body.get("data", body)
+    if identity == "execution":
+        if type(body.get("schema_version")) is not int or body.get("schema_version") != 1:
+            return None
+        data = body.get("data")
+        if not isinstance(data, dict):
+            return None
+    elif identity == "data":
+        if "schema_version" in body or "data" in body:
+            return None
+        data = body
+    else:
+        return None
     if not isinstance(data, dict):
         return None
     evidence = (data.get("symbol_provider") or {}).get("evidence")
@@ -39,7 +50,7 @@ def selected_health(body, expected_provider, expected_revision):
     fingerprint = session.get("fingerprint") if isinstance(session, dict) else None
     if isinstance(fingerprint, dict):
         fingerprint = fingerprint.get("id")
-    if (data.get("ready") is not True
+    if (data.get("ready") is not True or data.get("status") != "healthy"
             or fingerprint != evidence.get("session_fingerprint")
             or session.get("generation") != evidence.get("generation")
             or (session.get("epoch") is not None and session.get("epoch") != evidence.get("epoch"))):
@@ -62,7 +73,7 @@ def run(fetch, expected_provider, expected_revision):
     # stable observations from each process.
     for index, identity in enumerate(("data", "execution", "data", "execution", "data", "execution")):
         status, body = fetch(identity)
-        evidence = selected_health(body, expected_provider, expected_revision) if status == 200 else None
+        evidence = selected_health(body, expected_provider, expected_revision, identity) if status == 200 else None
         checks.append({"service": identity, "observation": index + 1,
                        "http_status": status, "contract_ok": evidence is not None})
         if index >= 2:
