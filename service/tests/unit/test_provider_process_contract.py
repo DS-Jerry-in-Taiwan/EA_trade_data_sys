@@ -3,9 +3,11 @@
 import json
 import multiprocessing
 import os
+import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
@@ -80,7 +82,15 @@ def _process(role, settings_file, runtime):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=_serve, args=(role, settings_file, runtime, child))
-    process.start()
+    # spawn re-imports this module as ``tests.unit...`` from the parent's sys.path.
+    # Put the directory that holds this ``tests`` package first, so another
+    # ``tests`` package (the TradeBot contract root) cannot shadow it.
+    test_root = str(Path(__file__).resolve().parents[2])
+    sys.path.insert(0, test_root)
+    try:
+        process.start()
+    finally:
+        sys.path.remove(test_root)
     child.close()
 
     def command(value):
@@ -156,3 +166,14 @@ def test_same_account_rolling_provider_switch(tmp_path):
         second = _both_ready(new_data, new_exec)
     assert first["session_fingerprint"] == second["session_fingerprint"]
     assert first["mapping_digest"] != second["mapping_digest"]
+
+
+def test_spawned_process_survives_a_shadowing_tests_package(tmp_path, monkeypatch):
+    # The TradeBot checkout used by EXECUTION_BOT_CONTRACT_ROOT has its own
+    # top-level ``tests`` package. test_execution_api puts it first on sys.path.
+    shadow = tmp_path / "shadow"
+    (shadow / "tests").mkdir(parents=True)
+    (shadow / "tests" / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(shadow))
+    with _process("data", _settings(tmp_path, "A"), tmp_path) as data:
+        assert data("workers") is True

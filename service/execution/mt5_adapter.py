@@ -678,8 +678,7 @@ class MT5ExecutionAdapter:
             raise contract_error()
         return [{
             "position_id": _source_ticket(getattr(item, "ticket", None), "position"),
-            "symbol": (item.symbol if getattr(self.client, "_symbol_routing", None) is not None
-                       else self._logical_symbol(getattr(item, "symbol", ""))),
+            "symbol": self._logical_symbol(getattr(item, "symbol", "")),
             "direction": 1 if getattr(item, "type", None) == 0 else -1,
             "status": "open", "volume": decimal_wire(getattr(item, "volume", None)),
             "entry_price": decimal_wire(getattr(item, "price_open", None)),

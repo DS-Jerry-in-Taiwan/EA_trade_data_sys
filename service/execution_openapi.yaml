@@ -483,7 +483,7 @@ components:
       required: [position_id, symbol, direction, status, volume, entry_price, current_price, opened_at, closed_at, stop_loss]
       properties:
         position_id: {type: string, minLength: 1}
-        symbol: {type: string, minLength: 1, description: Original native instrument in selected provider mode.}
+        symbol: {type: string, minLength: 1, description: Logical symbol when the native instrument is in the selected table; otherwise the native instrument.}
         direction: {$ref: '#/components/schemas/Direction'}
         status: {type: string, enum: [open, closed]}
         volume: {$ref: '#/components/schemas/PositiveDecimal'}

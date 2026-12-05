@@ -133,3 +133,30 @@ def test_exit_rebind_and_policy_use_original_exposure_after_switch(tmp_path):
     store.bind_exposure("grant-a", switched, position_id=22, verified=True)
     assert store.policy(switched, NOW)["exit"]["enabled"]
     assert store.scope("grant-a", switched)["position_id"] == "22"
+
+
+def test_routed_positions_use_the_same_logical_symbol_as_deals():
+    # TradeBot compares Position.symbol with OrderIntent.symbol and Deal.symbol.
+    opened = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp())
+    module = NS(
+        positions_get=lambda **kwargs: [NS(ticket=9, symbol="XAUUSD247m", type=0, volume=.01,
+                                           price_open=2001, price_current=2002, sl=0, time=opened)],
+        history_deals_get=lambda *args, **kwargs: [NS(
+            ticket=8, order=7, position_id=9, symbol="XAUUSD247m", type=0, entry=0,
+            volume=.01, price=2001, time=opened, time_msc=opened * 1000, magic=0, reason=0,
+            commission=0, swap=0, profit=0, fee=0, comment="", external_id="")],
+    )
+
+    class Client:
+        _symbol_routing = NS(provider="provider_b")
+        _resolver = object()
+
+        def call(self, callback):
+            return callback(module)
+
+        def logical_symbol(self, native):
+            return {"XAUUSD247m": "XAUUSDm"}[native]
+
+    adapter = MT5ExecutionAdapter(Client())
+    assert adapter.deals()[0]["symbol"] == "XAUUSDm"
+    assert adapter.positions()[0]["symbol"] == "XAUUSDm"
