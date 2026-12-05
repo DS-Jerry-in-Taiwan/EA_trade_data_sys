@@ -39,6 +39,8 @@ class SymbolMappingSnapshot:
     mapping_digest: str
     mapping: Mapping
     reverse_mapping: Mapping
+    provider: str | None = None
+    config_revision: str | None = None
     missing: tuple[str, ...] = ()
     ambiguous: Mapping = field(default_factory=lambda: MappingProxyType({}))
     reverse_collisions: Mapping = field(default_factory=lambda: MappingProxyType({}))
@@ -97,7 +99,7 @@ class SymbolResolver:
     CRYPTO_BASES = frozenset({"BTC", "ETH"})
     KNOWN_SUFFIXES = ("", "m", ".sim")
 
-    def __init__(self, broker_aliases=None):
+    def __init__(self, broker_aliases=None, symbol_routing=None):
         if broker_aliases is None:
             broker_aliases = {}
         if not isinstance(broker_aliases, Mapping) or any(
@@ -107,6 +109,7 @@ class SymbolResolver:
         ):
             raise ValueError("broker_aliases must map non-empty symbol names to exact broker names")
         self._aliases = dict(broker_aliases)
+        self._routing = symbol_routing
         self._mapping = {}
         self._reverse_mapping = {}
         self._failures = {}
@@ -146,9 +149,26 @@ class SymbolResolver:
             logical_symbols = tuple(dict.fromkeys(configured_symbols))
             mapping = {}
             failures = {}
+            selected = None
+            if self._routing is not None:
+                selected = self._routing.providers[self._routing.provider]
+                expected_fingerprint = self._routing.session_fingerprint
+                actual_fingerprint = self._normalize_fingerprint(session_fingerprint)
+                if actual_fingerprint != expected_fingerprint:
+                    failures.update({name: ("routing_session_mismatch", ()) for name in logical_symbols})
             for logical in logical_symbols:
+                if logical in failures:
+                    continue
                 try:
-                    mapping[logical] = self._resolve_one(logical, broker_symbols)
+                    if selected is not None:
+                        native = selected.get(logical)
+                        if native is None:
+                            raise SymbolResolutionError(logical, "provider_mapping_missing")
+                        if native not in broker_symbols:
+                            raise SymbolResolutionError(logical, "provider_symbol_unavailable", (native,))
+                        mapping[logical] = native
+                    else:
+                        mapping[logical] = self._resolve_one(logical, broker_symbols)
                 except SymbolResolutionError as exc:
                     failures[logical] = (exc.reason, exc.candidates)
 
@@ -191,6 +211,8 @@ class SymbolResolver:
                 mapping_digest=_digest(sorted(mapping.items())),
                 mapping=MappingProxyType(dict(mapping)),
                 reverse_mapping=MappingProxyType(dict(reverse_mapping)),
+                provider=self._routing.provider if self._routing is not None else None,
+                config_revision=self._routing.config_revision if self._routing is not None else None,
                 missing=missing,
                 ambiguous=MappingProxyType(dict(ambiguous)),
                 reverse_collisions=MappingProxyType(dict(reverse_collisions)),

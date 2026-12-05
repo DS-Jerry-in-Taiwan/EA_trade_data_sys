@@ -1,0 +1,21 @@
+# Opt-in provider selection example. Replace the opaque session fingerprint
+# with the AccountSessionGuard id observed for the intended terminal session.
+# This example makes no assertion about the catalog or feed supplier; startup
+# verifies the selected exact native name is present in the live catalog.
+symbol_routing:
+  provider: xauusd-native
+  config_revision: "provider-routing-example-1"
+  session_fingerprint: "replace-with-account-session-fingerprint"
+  providers:
+    xauusd-native:
+      XAUUSDm: XAUUSDm
+    xauusd-247:
+      XAUUSDm: XAUUSD247m
+
+tick_service:
+  symbols: [XAUUSDm]
+
+history_service:
+  symbols:
+    - name: XAUUSDm
+      timeframes: [M5, M15, H1, D1]

@@ -41,6 +41,7 @@ class MT5Client:
         self._lock = threading.RLock()
         self._connector_factory = connector_factory
         self._settings = settings
+        self._symbol_routing = getattr(settings, "symbol_routing", None)
         self._resolver_factory = resolver_factory
         self._symbol_aliases = dict(symbol_aliases or {})
         self._session_guard = session_guard or AccountSessionGuard()
@@ -376,6 +377,8 @@ class MT5Client:
 
         if self._resolver_factory is not None:
             return self._resolver_factory()
+        if self._symbol_routing is not None:
+            return SymbolResolver(symbol_routing=self._symbol_routing)
         if self._symbol_aliases:
             return SymbolResolver(broker_aliases=self._symbol_aliases)
         return SymbolResolver()

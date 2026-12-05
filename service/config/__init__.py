@@ -14,6 +14,7 @@ from service.config.models import (
     HistorySymbolSettings,
     RuntimeSettings,
     Settings,
+    SymbolRoutingSettings,
     TickServiceSettings,
     TradeQuerySettings,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "HistoryServiceSettings",
     "HistorySymbolSettings",
     "Settings",
+    "SymbolRoutingSettings",
     "TickServiceSettings",
     "TradeQuerySettings",
     "RuntimeSettings",
