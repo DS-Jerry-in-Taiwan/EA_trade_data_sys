@@ -39,3 +39,24 @@ each process loads the same version. Configuration is not hot-reloaded.
 Preserve persistent MT5 state and execution idempotency storage when recreating
 containers. Configuration changes do not authorize order, cancellation, or
 position-close probes; deployment verification uses GET requests.
+
+## Select a symbol provider within one MT5 profile
+
+The MT5 profile selects the account. The optional `symbol_routing` block in
+the shared service YAML selects the native instruments for that session.
+See `service/config/examples/provider-routing.yaml` for the two exact
+mappings of the public logical symbol `XAUUSDm`. Use the opaque
+`account_session.fingerprint.id` from the intended account's health response.
+Include every logical symbol used by either tick or history in the selected
+provider table. The resolver validates each native name against that account's
+current catalog. A missing name or an account mismatch makes the selection
+unavailable.
+
+Change `provider` and assign a new `config_revision` for every routing change,
+including rollback. Restart Data (Gateway and both workers) and Execution with
+the same YAML. Each process builds its own snapshot. Check both existing
+`/api/v1/health` routes for a matching provider, config revision, catalog
+digest, mapping digest and opaque account fingerprint. Each process has its own
+generation and epoch. A rollout is ready after matching observations and fresh
+worker publications. Grants and existing exposure retain their original
+instrument and session binding across the rollout.
