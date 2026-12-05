@@ -31,6 +31,7 @@ class GatewayContext:
     history_storage_id: str | None = None
     provider_selection: dict | None = None
     provider_evidence_reader: object | None = None
+    provider_health_reader: object | None = None
 
     def accepts_tick(self, tick):
         if tick and self.provider_selection is not None and any(

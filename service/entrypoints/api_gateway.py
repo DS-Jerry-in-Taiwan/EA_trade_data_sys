@@ -9,6 +9,7 @@ from service.history.query_service import HistoryQueryService
 from service.history.repository import HistoryRepository, history_storage_id
 from service.infrastructure.ipc.tick_protocol import DEFAULT_SOCKET_PATH
 from service.infrastructure.mt5.client import MT5Client
+from service.infrastructure.mt5.mapping_evidence import observe_provider_mapping
 from service.infrastructure.observability import metrics
 from service.infrastructure.status.component_status import read_status
 from service.realtime.consumer import TickConsumer
@@ -75,6 +76,9 @@ def build_gateway(config_path=None):
         history_status_max_age=float(max(history_interval * 3, 30)),
         history_storage_id=history_storage_id(history_cfg.data_path),
         provider_selection=provider_selection,
+        provider_health_reader=lambda session, epoch: observe_provider_mapping(
+            "data", client, session, epoch
+        ),
         provider_evidence_reader=(
             provider_evidence if settings.symbol_routing is not None else None
         ),

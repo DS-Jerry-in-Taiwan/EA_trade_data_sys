@@ -5,18 +5,16 @@ import uuid
 
 from flask import Blueprint, jsonify
 
-from service.infrastructure.mt5.mapping_evidence import (
-    observe_provider_mapping,
-)
-
-
 _PROCESS_EPOCH = str(uuid.uuid4())
 
 
 def _mapping_health(context, session):
-    account_service = getattr(context, "account_service", None)
-    client = getattr(account_service, "mt5_client", None)
-    return observe_provider_mapping("data", client, session, _PROCESS_EPOCH)
+    reader = getattr(context, "provider_health_reader", None)
+    if reader is not None:
+        return reader(session, _PROCESS_EPOCH)
+    if getattr(context, "provider_selection", None) is not None:
+        return {"mode": "selected", "ready": False, "evidence": None}
+    return {"mode": "legacy", "ready": True, "evidence": None}
 
 
 def health_payload(context):
