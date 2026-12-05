@@ -61,6 +61,10 @@ def test_wrong_session_and_incomplete_scope_fail_closed():
                        session_fingerprint="opaque-session", session_generation=1)
     with pytest.raises(SymbolResolutionError, match="provider_mapping_missing"):
         resolver.resolve("EURUSDm")
+    with pytest.raises(SymbolResolutionError, match="provider_mapping_incomplete"):
+        resolver.resolve("XAUUSDm")
+    with pytest.raises(SymbolResolutionError, match="provider_mapping_incomplete"):
+        resolver.logical_for("XAUUSDm")
 
 
 @pytest.mark.parametrize("selection", ["absent", "bad-provider", "partial"])

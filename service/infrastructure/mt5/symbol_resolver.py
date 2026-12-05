@@ -233,6 +233,8 @@ class SymbolResolver:
             if not self._initialized:
                 raise SymbolResolutionError(logical_name, "resolver_not_initialized")
             if logical_name in self._mapping:
+                if self._routing is not None and not self._snapshot.ready:
+                    raise SymbolResolutionError(logical_name, "provider_mapping_incomplete")
                 return self._mapping[logical_name]
             reason, candidates = self._failures.get(logical_name, ("unsupported_symbol", ()))
             raise SymbolResolutionError(logical_name, reason, candidates)
@@ -242,6 +244,8 @@ class SymbolResolver:
         with self._lock:
             if not self._initialized:
                 raise SymbolResolutionError(broker_name, "resolver_not_initialized")
+            if self._routing is not None and not self._snapshot.ready:
+                raise SymbolResolutionError(broker_name, "provider_mapping_incomplete")
             if broker_name in self._reverse_mapping:
                 return self._reverse_mapping[broker_name]
             raise SymbolResolutionError(broker_name, "unsupported_broker_symbol")
