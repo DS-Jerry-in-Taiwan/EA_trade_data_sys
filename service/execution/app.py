@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import uuid
 from decimal import Decimal
@@ -13,6 +14,9 @@ from werkzeug.exceptions import HTTPException
 
 from service.domain.trades.errors import DealMappingError
 from service.infrastructure.mt5.session import AccountSessionTransition
+from service.infrastructure.mt5.mapping_evidence import (
+    observe_provider_mapping,
+)
 
 from .errors import AmbiguousMT5Result, ExecutionError, parse_ticket_id
 from .contracts import normalize_order_request, order_result, recovered_order_result, restore_order_intent
@@ -114,6 +118,10 @@ def create_execution_app(context):
         app.logger.error("Unhandled execution API error (%s)", type(error).__name__)
         return _error("internal_error", "Execution API encountered an internal error", 500)
 
+    def current_provider_mapping(session):
+        return observe_provider_mapping("execution", getattr(context.adapter, "client", None),
+                                        session, context.session_epoch)
+
     @app.get("/api/v1/health")
     def health():
         session_supported = callable(getattr(context.adapter, "session_status", None))
@@ -141,13 +149,20 @@ def create_execution_app(context):
                 "fingerprint": None, "error": "account_session_unavailable",
             }
         session = dict(session, epoch=context.session_epoch)
+        provider_mapping = current_provider_mapping(session)
         ready = connected and demo and (
             session.get("ready", False) if session_supported else True
-        )
+        ) and provider_mapping["ready"]
         policy = {"authorization_required": True, "entry": {"enabled": False}, "exit": {"enabled": False}}
         if context.authorization_store is not None:
-            policy = context.authorization_store.policy(session)
-        if not context.mutation_enabled:
+            if provider_mapping["mode"] == "selected":
+                policy = context.authorization_store.policy(
+                    dict(session, symbol_routing={}),
+                    selected_snapshot=context.adapter.client.published_mapping,
+                )
+            else:
+                policy = context.authorization_store.policy(session)
+        if not context.mutation_enabled or not provider_mapping["ready"]:
             policy["entry"]["enabled"] = False
         return _success({
             "status": "healthy" if ready else "unhealthy",
@@ -155,6 +170,7 @@ def create_execution_app(context):
             "mt5_connected": connected,
             "account_mode": "DEMO" if demo else "NON_DEMO_OR_UNKNOWN",
             "account_session": session,
+            "symbol_provider": provider_mapping,
             "mutation_enabled": bool(context.mutation_enabled),
             "account_policy": str(context.account_policy).strip().upper(),
             "execution_authorization": policy,
@@ -178,6 +194,13 @@ def create_execution_app(context):
     def quote_risk(symbol):
         data = context.adapter.quote_risk(symbol, risk=request.path.endswith("/risk"))
         data["account_session"]["epoch"] = context.session_epoch
+        snapshot = data.get("mapping_snapshot")
+        if snapshot and snapshot.get("provider") is not None:
+            # The TradeBot quote/risk decoder enforces an exact JSON field set.
+            data.pop("mapping_snapshot")
+            response = _success(data)
+            response.headers["X-Symbol-Mapping"] = json.dumps(snapshot, separators=(",", ":"))
+            return response
         return _success(data)
 
     @app.get("/api/v1/orders")
@@ -265,6 +288,21 @@ def create_execution_app(context):
     def create_order():
         expected_session, session, authorization_id = require_mutation()
         payload = normalize_order_request(request.get_json(silent=True))
+        symbol = payload["intent"]["symbol"]
+        routing_binding = context.adapter.entry_routing_binding(symbol, expected_session) if callable(
+            getattr(context.adapter, "entry_routing_binding", None)
+        ) else None
+        def check_provider():
+            if routing_binding is not None and not current_provider_mapping(session)["ready"]:
+                raise ExecutionError("provider_not_ready", "Provider selection has not converged", status=503)
+
+        def final_authorization(_mt5):
+            check_provider()
+            context.authorization_store.validate_entry(authorization_id, session, payload)
+
+        if routing_binding is not None:
+            check_provider()
+            session["symbol_routing"] = routing_binding
         client_order_id = request.headers.get("Idempotency-Key")
         if not client_order_id:
             raise ExecutionError("missing_idempotency_key", "Idempotency-Key is required")
@@ -287,7 +325,8 @@ def create_execution_app(context):
         claimed = context.authorization_store.claim_entry(authorization_id, session, payload)
         record, created = context.store.reserve(
             client_order_id, payload_fingerprint(payload), request_id,
-            payload=payload, session=expected_session,
+            payload=dict(payload, routing_binding=routing_binding) if routing_binding else payload,
+            session=expected_session,
         )
         if created and not claimed:
             raise ExecutionError("execution_outcome_unknown", "Authorization already consumed; reconciliation is required", status=409)
@@ -326,11 +365,16 @@ def create_execution_app(context):
             if expected_session is None:
                 result = context.adapter.send_once(mt5_request)
             else:
-                result = context.adapter.send_once(
-                    mt5_request, expected_session=expected_session,
-                    expected_empty_symbol=empty_symbol,
-                    final_authorization=lambda _mt5: context.authorization_store.validate_entry(authorization_id, session, payload),
-                )
+                send_kwargs = {
+                    "expected_session": expected_session,
+                    "expected_empty_symbol": empty_symbol,
+                    "final_authorization": final_authorization,
+                }
+                if routing_binding is not None:
+                    send_kwargs["expected_mapping_binding"] = dict(
+                        routing_binding, logical_symbol=intent["symbol"]
+                    )
+                result = context.adapter.send_once(mt5_request, **send_kwargs)
             result["preflight"] = check
             try:
                 response = order_result(request_id, result)
@@ -373,6 +417,12 @@ def create_execution_app(context):
             raise ExecutionError("invalid_request", "Exit body must be empty or an empty object")
         expected, session, authorization_id = require_mutation(entry=False)
         scope = context.authorization_store.scope(authorization_id, session)
+        get_binding = getattr(context.adapter, "entry_routing_binding", None)
+        if callable(get_binding):
+            routing_binding = get_binding(scope["symbol"], expected)
+            if routing_binding is not None:
+                session["symbol_routing"] = routing_binding
+                scope = context.authorization_store.scope(authorization_id, session)
         bound_target = scope.get("order_id" if operation == "cancel" else "position_id")
         if bound_target == target:
             existing = context.authorization_store.exit_record(authorization_id, operation, target)
@@ -382,6 +432,7 @@ def create_execution_app(context):
                     return _success(existing["result"])
                 raise ExecutionError("exit_outcome_unknown", "Exit may have been accepted; reconcile without resending", status=409)
         order_record = context.store.get(scope["client_order_id"])
+        native_scope_symbol = scope.get("native_symbol", scope["symbol"])
         order_id = scope.get("order_id")
         if not order_id and order_record is not None:
             if not scope["entry_claimed"] or order_record.session != expected:
@@ -397,10 +448,22 @@ def create_execution_app(context):
         if not order_id:
             raise ExecutionError("authorization_exposure_unverified", "Accepted exposure must be reconciled", status=403)
         if operation == "close":
-            expected_exposure = context.adapter.exposure_scope(scope["client_order_id"], order_id, scope["symbol"], scope["minimum_volume"])
+            if "native_symbol" in scope:
+                expected_exposure = context.adapter.exposure_scope(
+                    scope["client_order_id"], order_id, scope["symbol"], scope["minimum_volume"],
+                    native_symbol=native_scope_symbol,
+                )
+            else:
+                expected_exposure = context.adapter.exposure_scope(scope["client_order_id"], order_id, scope["symbol"], scope["minimum_volume"])
             context.authorization_store.bind_exposure(authorization_id, session, position_id=expected_exposure["position_id"], verified=True)
         else:
-            expected_exposure = context.adapter.cancel_scope(scope["client_order_id"], order_id, scope["symbol"], scope["minimum_volume"])
+            if "native_symbol" in scope:
+                expected_exposure = context.adapter.cancel_scope(
+                    scope["client_order_id"], order_id, scope["symbol"], scope["minimum_volume"],
+                    native_symbol=native_scope_symbol,
+                )
+            else:
+                expected_exposure = context.adapter.cancel_scope(scope["client_order_id"], order_id, scope["symbol"], scope["minimum_volume"])
         context.authorization_store.authorize_exit(authorization_id, session, operation, target)
         record, created = context.authorization_store.reserve_exit(authorization_id, session, operation, target)
         if not created:

@@ -101,6 +101,8 @@ class AuthorizationStore:
             _deny("authorization_session_changed", "Account/session changed; operator escalation required")
         selected = session.get("symbol_routing")
         artifact_is_routed = self.ROUTING_FIELDS.issubset(artifact)
+        if allow_provider_change and selected is not None and not artifact_is_routed:
+            _deny("authorization_provider_binding_missing", "Original provider and native symbol binding is required for exit")
         if not allow_provider_change and (selected or artifact_is_routed):
             if not _routing_matches(artifact, selected, self.ROUTING_FIELDS):
                 _deny("authorization_provider_changed", "Authorization is bound to another symbol provider")
@@ -135,7 +137,7 @@ class AuthorizationStore:
             _deny("authorization_exposure_unverified", "Verified accepted exposure required")
         with self._connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            row, _ = self._verified(c, auth_id, session)
+            row, _ = self._verified(c, auth_id, session, allow_provider_change=True)
             if not row["claim"]:
                 _deny("authorization_exposure_unverified", "No authorized entry claim")
             for field, value in (("order_id", order_id), ("position_id", position_id)):
@@ -233,16 +235,23 @@ class AuthorizationStore:
                 _deny("authorization_ambiguous", "Multiple grants match client reference")
             return matches[0] if matches else None
 
-    def policy(self, session, now=None):
+    def policy(self, session, now=None, *, selected_snapshot=None):
         now = now or datetime.now(timezone.utc)
         entry = exit_enabled = False
         with self._connect() as c:
             for row in c.execute("SELECT id FROM demo_authorization").fetchall():
                 try:
-                    record, a = self._verified(c, row["id"], session)
+                    record, a = self._verified(c, row["id"], session, allow_provider_change=True)
                 except ExecutionError:
                     continue
-                entry |= not record["killed"] and not record["claim"] and "place" in a["permissions"] and _utc(a["entry_not_before"]) <= now < _utc(a["entry_expires_at"])
+                selected = session.get("symbol_routing")
+                if selected_snapshot is not None and selected_snapshot.ready:
+                    selected = {key: getattr(selected_snapshot, key)
+                                for key in ("provider", "config_revision", "mapping_digest", "catalog_digest")}
+                    selected["native_symbol"] = selected_snapshot.mapping.get(a["symbol"])
+                entry_matches = (_routing_matches(a, selected, self.ROUTING_FIELDS)
+                                 if selected is not None or "provider" in a else True)
+                entry |= entry_matches and not record["killed"] and not record["claim"] and "place" in a["permissions"] and _utc(a["entry_not_before"]) <= now < _utc(a["entry_expires_at"])
                 exit_enabled |= bool(record["order_id"] or record["position_id"]) and now < _utc(a["recovery_expires_at"]) and bool(set(a["permissions"]) & {"cancel", "close"})
         return {"authorization_required": True, "entry": {"enabled": bool(entry), "default": "closed"}, "exit": {"enabled": bool(exit_enabled), "scope": "verified_authorized_exposure", "session_change": "operator_escalation"}}
 

@@ -65,7 +65,7 @@ def test_missing_or_stale_peer_fails_and_failed_observation_withdraws(tmp_path):
 def test_dual_get_probe_checks_each_process_stability_and_shared_selection():
     def health(evidence_value, *, ready=True, wrapped=False):
         data = {"status": "healthy" if ready else "not-ready", "ready": ready, "account_session": {
-            "generation": evidence_value["generation"], "epoch": evidence_value["epoch"],
+            "ready": True, "generation": evidence_value["generation"], "epoch": evidence_value["epoch"],
             "fingerprint": {"id": evidence_value["session_fingerprint"]}},
             "symbol_provider": {"mode": "selected", "ready": ready,
                 "peer_match": ready, "stable": True, "evidence": evidence_value}}

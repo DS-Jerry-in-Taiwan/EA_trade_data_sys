@@ -32,19 +32,24 @@ class GatewayContext:
     provider_selection: dict | None = None
     provider_evidence_reader: object | None = None
 
-    def fresh_tick(self, symbol):
-        tick = self.tick_consumer.get(symbol)
+    def accepts_tick(self, tick):
         if tick and self.provider_selection is not None and any(
                 tick.get(key) != self.provider_selection.get(key)
                 for key in ('provider', 'config_revision', 'session_fingerprint')):
-            return None
+            return False
         if tick and self.provider_evidence_reader is not None:
             expected = self.provider_evidence_reader()
             if not isinstance(expected, dict) or any(tick.get(key) != expected.get(key)
                     for key in ('provider', 'config_revision', 'mapping_digest',
                                 'catalog_digest', 'session_fingerprint')):
-                return None
-        return tick if self.tick_consumer.is_fresh(tick, self.tick_max_age) else None
+                return False
+        return True
+
+    def fresh_tick(self, symbol):
+        tick = self.tick_consumer.get(symbol)
+        if self.accepts_tick(tick) and self.tick_consumer.is_fresh(tick, self.tick_max_age):
+            return tick
+        return None
 
 
 @dataclass
@@ -80,6 +85,8 @@ def create_app(context):
         context.metrics.fresh_tick_symbols.set(len(payload["fresh_symbols"]))
 
     def on_tick(event):
+        if not context.accepts_tick(event):
+            return
         context.metrics.mt5_tick_bid.labels(symbol=event["symbol"]).set(event["bid"])
         context.metrics.mt5_tick_ask.labels(symbol=event["symbol"]).set(event["ask"])
         try:

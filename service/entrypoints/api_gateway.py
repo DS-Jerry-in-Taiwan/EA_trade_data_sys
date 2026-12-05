@@ -34,7 +34,7 @@ def build_gateway(config_path=None):
         } if settings.symbol_routing is not None else None
     )
     def provider_evidence():
-        snapshot = client.mapping_snapshot
+        snapshot = client.published_mapping
         if settings.symbol_routing is None or snapshot is None or not snapshot.ready:
             return None
         return {
@@ -55,13 +55,7 @@ def build_gateway(config_path=None):
             publication_status=lambda: read_status(
                 history_cfg.status_path, max(history_interval * 3, 30)
             ),
-            expected_provider_selection=(
-                {
-                    'provider': settings.symbol_routing.provider,
-                    'config_revision': settings.symbol_routing.config_revision,
-                    'session_fingerprint': settings.symbol_routing.session_fingerprint,
-                } if settings.symbol_routing is not None else None
-            ),
+            expected_provider_selection=provider_selection,
             expected_provider_evidence=(
                 provider_evidence if settings.symbol_routing is not None else None
             ),

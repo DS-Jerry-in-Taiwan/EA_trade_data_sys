@@ -16,19 +16,7 @@ _PROCESS_EPOCH = str(uuid.uuid4())
 def _mapping_health(context, session):
     account_service = getattr(context, "account_service", None)
     client = getattr(account_service, "mt5_client", None)
-    routing = getattr(client, "_symbol_routing", None)
-    scope = tuple(dict.fromkeys((*context.tick_symbols,
-        *(item.name for item in context.config_loader().history_service.symbols))))
-    def ensure_resolver():
-        # Cold starts initialize through the existing client call/session guard seam.
-        if getattr(client, "_resolver", None) is None:
-            account_service._call(lambda _mt5: account_service._ensure_resolver())
-    return observe_provider_mapping(
-        "data", routing, session_getter=account_service.session_status,
-        snapshot_getter=lambda: client.mapping_snapshot,
-        ensure=ensure_resolver if routing is not None else None,
-        expected_scope=scope, epoch=_PROCESS_EPOCH,
-    )
+    return observe_provider_mapping("data", client, session, _PROCESS_EPOCH)
 
 
 def health_payload(context):

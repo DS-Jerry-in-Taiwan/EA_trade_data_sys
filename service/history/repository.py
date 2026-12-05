@@ -40,7 +40,9 @@ class HistoryRepository:
     def read(self, symbol, timeframe):
         filepath = os.path.join(self.data_path, f'{symbol}_{timeframe}.csv')
         lock = None
-        if self.expected_provider_selection is not None and os.path.exists(filepath):
+        if self.expected_provider_selection is not None:
+            if not os.path.isfile(filepath):
+                raise HistoryNotFoundError
             try:
                 lock = open(f'{filepath}.writer.lock', 'a')
                 fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -59,6 +61,8 @@ class HistoryRepository:
         filepath = os.path.join(self.data_path, f'{symbol}_{timeframe}.csv')
         if self.publication_status is not None:
             status = self.publication_status()
+            if self.expected_provider_selection is None and 'provider' in status:
+                raise HistoryNotReadyError
             if not status.get('fresh') or status.get('storage_id') != history_storage_id(self.data_path):
                 raise HistoryNotReadyError
             if self.expected_provider_selection is not None:
@@ -121,6 +125,8 @@ class HistoryRepository:
                 if status.get('provenance_id') is not None:
                     raise HistoryNotReadyError
             manifest = None
+        if manifest is not None and not isinstance(manifest, dict):
+            raise HistoryNotReadyError
         if self.expected_provider_selection is not None and manifest is None:
             raise HistoryNotReadyError
         if manifest is not None and self.publication_status is not None:

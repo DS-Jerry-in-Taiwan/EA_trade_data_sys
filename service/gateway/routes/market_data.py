@@ -27,6 +27,9 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
         readiness = payload.get("cache_readiness", payload.get("sync", {}))
         if not isinstance(readiness, dict):
             readiness = {}
+        if provider_selection is None and "provider" in payload:
+            return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
+                            "error": "provider_evidence_mismatch"}), 503
         if provider_selection is not None and any(
                 payload.get(key) != provider_selection.get(key)
                 for key in ("provider", "config_revision", "session_fingerprint")):

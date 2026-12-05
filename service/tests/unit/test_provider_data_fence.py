@@ -30,14 +30,19 @@ def _tick(**identity):
 
 
 def test_tick_replay_and_get_are_fenced_by_provider_revision(tmp_path):
-    consumer = TickConsumer(str(tmp_path / 'ticks.sock'))
     first = _tick(**_identity())
+    selection = {key: first[key] for key in ("provider", "config_revision", "session_fingerprint")}
+    consumer = TickConsumer(str(tmp_path / 'ticks.sock'), expected_provider_selection=selection)
     consumer._accept_line(json.dumps(first).encode())
     assert consumer.get('XAUUSDm') == first
 
     second = _tick(**_identity(provider='native-b', revision='r2', mapping='map-b'))
     consumer._accept_line(json.dumps(second).encode())
-    assert consumer.get('XAUUSDm') == second
+    assert consumer.get('XAUUSDm') is None
+
+    rolled_back = TickConsumer(str(tmp_path / 'ticks.sock'))
+    rolled_back._accept_line(json.dumps(second).encode())
+    assert rolled_back.get('XAUUSDm') is None
 
     class History:
         def get_rates(self, *args, **kwargs):
@@ -163,4 +168,3 @@ def test_rates_status_exposes_matching_provider_evidence():
     result = response.get_json()
     assert result['ready'] is True
     assert result['mapping_digest'] == 'map-b'
-

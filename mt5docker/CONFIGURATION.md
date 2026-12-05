@@ -60,3 +60,14 @@ digest, mapping digest and opaque account fingerprint. Each process has its own
 generation and epoch. A rollout is ready after matching observations and fresh
 worker publications. Grants and existing exposure retain their original
 instrument and session binding across the rollout.
+
+In selected mode the Execution quote and risk responses keep the TradeBot JSON
+contract and include the snapshot in the `X-Symbol-Mapping` response header.
+An open Execution position reports its original native instrument in `symbol`.
+The authenticated Data positions route also exposes `broker_symbol` and the
+observed session fingerprint. Restarting Execution changes its epoch and
+invalidates authorizations bound to the earlier process.
+
+For read-only rollout checks, run `mt5docker/probe_provider_health.py` with
+`--data-url` and `--execution-url` ending in `/api/v1`, the expected
+`--provider` and `--config-revision`, and an operator-owned `--key-file`.

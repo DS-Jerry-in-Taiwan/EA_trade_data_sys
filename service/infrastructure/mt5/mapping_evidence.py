@@ -21,7 +21,7 @@ def snapshot_evidence(snapshot, *, generation, epoch, fingerprint, selected_prov
     if not snapshot.bound_to(fingerprint, generation):
         return None
     if (snapshot.provider != selected_provider or snapshot.config_revision != config_revision
-            or not expected_scope or not set(expected_scope) <= set(snapshot.mapping)):
+            or not expected_scope or set(expected_scope) != set(snapshot.mapping)):
         return None
     fields = {
         "provider": getattr(snapshot, "provider", None),
@@ -55,12 +55,12 @@ def publish_and_check_peer(identity, evidence, *, directory=None, now=None):
         return False
     base = Path(directory or EVIDENCE_DIR)
     try:
-        base.mkdir(parents=True, exist_ok=True)
         own = base / f"{identity}.json"
         peer = base / ("execution.json" if identity == "data" else "data.json")
         if not evidence:
             own.unlink(missing_ok=True)
             return False
+        base.mkdir(parents=True, exist_ok=True)
         payload = dict(evidence, published_at=time.time() if now is None else now)
         fd, temporary = tempfile.mkstemp(prefix=f".{identity}-", dir=base)
         try:
@@ -73,6 +73,10 @@ def publish_and_check_peer(identity, evidence, *, directory=None, now=None):
             if os.path.exists(temporary):
                 os.unlink(temporary)
         peer_payload = json.loads(peer.read_text(encoding="utf-8"))
+        if (not isinstance(peer_payload, dict) or type(peer_payload.get("generation")) is not int
+                or peer_payload["generation"] < 1 or not isinstance(peer_payload.get("epoch"), str)
+                or not peer_payload["epoch"].strip()):
+            return False
         age = (time.time() if now is None else now) - float(peer_payload["published_at"])
         if not 0 <= age <= PEER_MAX_AGE_SECONDS:
             return False
@@ -83,48 +87,35 @@ def publish_and_check_peer(identity, evidence, *, directory=None, now=None):
         return False
 
 
-def observe_provider_mapping(identity, routing, *, session_getter, snapshot_getter,
-                             ensure=None, expected_scope=(), epoch):
-    """Shared GET-only observation and peer exchange used by both API services."""
+def observe_provider_mapping(identity, client, session, epoch):
+    """Compare the snapshot published by the MT5 monitor with the peer."""
+    routing = getattr(client, "_symbol_routing", None)
     if routing is None:
         publish_and_check_peer(identity, None)
         return {"mode": "legacy", "ready": True, "evidence": None}
-    try:
-        if ensure is not None:
-            ensure()
-        first_session = session_getter(refresh=True)
-        first_snapshot = snapshot_getter()
-        second_session = session_getter(refresh=True)
-        second_snapshot = snapshot_getter()
-        first_fingerprint = (first_session.get("fingerprint") or {}).get("id")
-        second_fingerprint = (second_session.get("fingerprint") or {}).get("id")
-        first = snapshot_evidence(
-            first_snapshot, generation=first_session.get("generation"), epoch=epoch,
-            fingerprint=first_fingerprint, selected_provider=routing.provider,
-            config_revision=routing.config_revision, expected_scope=expected_scope,
+    fingerprint = (session.get("fingerprint") or {}).get("id")
+    evidence = None
+    if session.get("ready") and fingerprint == routing.session_fingerprint:
+        scope = client._resolver_scope(())
+        evidence = snapshot_evidence(
+            client.published_mapping, generation=session.get("generation"), epoch=epoch,
+            fingerprint=fingerprint, selected_provider=routing.provider,
+            config_revision=routing.config_revision, expected_scope=scope,
         )
-        second = snapshot_evidence(
-            second_snapshot, generation=second_session.get("generation"), epoch=epoch,
-            fingerprint=second_fingerprint, selected_provider=routing.provider,
-            config_revision=routing.config_revision, expected_scope=expected_scope,
-        )
-        stable = (evidence_stable(first, second)
-                  and first_fingerprint == second_fingerprint
-                  and first_session.get("ready") is True
-                  and second_session.get("ready") is True)
-        peer_match = publish_and_check_peer(identity, second if stable else None)
-        ready = bool(stable and peer_match)
-        safe = {key: second[key] for key in (
-            "provider", "config_revision", "mapping_digest", "catalog_digest",
-            "session_fingerprint", "generation", "epoch",
-        )} if second else None
-        return {"mode": "selected", "ready": ready, "evidence": safe,
-                "peer_match": bool(peer_match), "stable": bool(stable)}
-    except Exception:
-        publish_and_check_peer(identity, None)
-        return {"mode": "selected", "ready": False, "evidence": None,
-                "peer_match": False, "stable": False}
-
-
-__all__ = ["snapshot_evidence", "evidence_stable", "publish_and_check_peer",
-           "observe_provider_mapping"]
+    # Session observation and mapping publication use the same monitor. Check
+    # the local ticket again after reading the immutable mapping.
+    after = client.session_status(refresh=False)
+    stable = (evidence is not None and after.get("ready") is True
+              and (after.get("fingerprint") or {}).get("id") == fingerprint
+              and after.get("generation") == session.get("generation")
+              and client.published_mapping is not None
+              and evidence_stable(evidence, snapshot_evidence(
+                  client.published_mapping, generation=after.get("generation"), epoch=epoch,
+                  fingerprint=fingerprint, selected_provider=routing.provider,
+                  config_revision=routing.config_revision, expected_scope=scope)))
+    if not stable:
+        evidence = None
+    peer_match = publish_and_check_peer(identity, evidence)
+    return {"mode": "selected", "ready": stable and peer_match,
+            "evidence": evidence,
+            "peer_match": peer_match, "stable": stable}

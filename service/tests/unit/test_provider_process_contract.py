@@ -30,6 +30,10 @@ def _serve(role, settings_file, runtime, pipe):
         symbols_get=lambda: [SimpleNamespace(name=s) for s in ("XAUUSDm", "XAUUSD247m")],
     )
     client = server.mt5_client
+    if role == "execution":
+        # This process has seen an unavailable terminal before the same Demo
+        # appears. Its local generation legitimately differs from Data's.
+        client.session_guard.observe_account_info(None)
     client._connector_factory = lambda **_: SimpleNamespace(connect=lambda: terminal)
     transport = server.app.test_client()
     try:
@@ -61,6 +65,9 @@ def _serve(role, settings_file, runtime, pipe):
                 response = transport.get("/api/v1/health",
                                          headers={"X-API-Key": "synthetic-readonly"})
                 body = response.get_json()
+                if command == "wire-health":
+                    pipe.send((response.status_code, body))
+                    continue
                 body = body.get("data", body)
                 pipe.send((response.status_code, body["ready"], body["symbol_provider"]))
     finally:
@@ -125,7 +132,12 @@ def _both_ready(data, execution):
     for key in ("provider", "config_revision", "mapping_digest", "catalog_digest",
                 "session_fingerprint"):
         assert left[2]["evidence"][key] == right[2]["evidence"][key]
+    assert left[2]["evidence"]["generation"] != right[2]["evidence"]["generation"]
     assert left[2]["evidence"]["epoch"] != right[2]["evidence"]["epoch"]
+    from mt5docker.probe_provider_health import run
+    checks = run(lambda role: (data if role == "data" else execution)("wire-health"),
+                 left[2]["evidence"]["provider"], left[2]["evidence"]["config_revision"])
+    assert checks["read_only_contract_pass"], checks
     return left[2]["evidence"]
 
 

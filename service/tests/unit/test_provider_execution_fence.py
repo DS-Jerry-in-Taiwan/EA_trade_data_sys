@@ -119,3 +119,17 @@ def test_adapter_rechecks_exact_selected_mapping_before_send():
                           expected_mapping_binding=dict(ROUTING_A, logical_symbol="XAUUSDm"))
     assert sent == []
 
+
+
+def test_exit_rebind_and_policy_use_original_exposure_after_switch(tmp_path):
+    store = AuthorizationStore(tmp_path / "policy.sqlite")
+    store.provision(dict(ARTIFACT))
+    original = dict(SESSION, symbol_routing=ROUTING_A)
+    switched = dict(SESSION, symbol_routing=ROUTING_B)
+    assert store.policy(original, NOW)["entry"]["enabled"]
+    assert not store.policy(switched, NOW)["entry"]["enabled"]
+    store.claim_entry("grant-a", original, PAYLOAD, NOW)
+    store.bind_exposure("grant-a", original, order_id=11, verified=True)
+    store.bind_exposure("grant-a", switched, position_id=22, verified=True)
+    assert store.policy(switched, NOW)["exit"]["enabled"]
+    assert store.scope("grant-a", switched)["position_id"] == "22"

@@ -183,7 +183,9 @@ class MT5ExecutionAdapter:
             if routing is not None:
                 raise ExecutionError("mapping_session_transition", "Selected symbol mapping is not initialized", status=503)
             return None
-        if snapshot.provider is None:
+        if getattr(snapshot, "provider", None) is None:
+            if routing is not None:
+                raise ExecutionError("mapping_session_transition", "Provider evidence is incomplete", status=503)
             return None
         native = snapshot.mapping.get(logical_symbol)
         status = self.session_status(refresh=True)
@@ -616,6 +618,11 @@ class MT5ExecutionAdapter:
             record = self.idempotency_store.get_by_correlation_token(getattr(order, "comment", ""))
             if record is not None:
                 self.validate_recovery_session(record)
+                binding = (record.payload or {}).get("routing_binding")
+                if binding is not None:
+                    if binding.get("native_symbol") != getattr(order, "symbol", None):
+                        raise contract_error()
+                    result["intent"]["symbol"] = record.payload["intent"]["symbol"]
                 result = restore_order_intent(result, record)
         return validate_order(result)
 
@@ -671,7 +678,8 @@ class MT5ExecutionAdapter:
             raise contract_error()
         return [{
             "position_id": _source_ticket(getattr(item, "ticket", None), "position"),
-            "symbol": self._logical_symbol(getattr(item, "symbol", "")),
+            "symbol": (item.symbol if getattr(self.client, "_symbol_routing", None) is not None
+                       else self._logical_symbol(getattr(item, "symbol", ""))),
             "direction": 1 if getattr(item, "type", None) == 0 else -1,
             "status": "open", "volume": decimal_wire(getattr(item, "volume", None)),
             "entry_price": decimal_wire(getattr(item, "price_open", None)),

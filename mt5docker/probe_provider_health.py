@@ -38,22 +38,24 @@ def selected_health(body, expected_provider, expected_revision, identity):
         return None
     if not isinstance(data, dict):
         return None
-    evidence = (data.get("symbol_provider") or {}).get("evidence")
     provider = data.get("symbol_provider")
     if not isinstance(provider, dict) or provider.get("mode") != "selected":
         return None
     if provider.get("ready") is not True or provider.get("peer_match") is not True or provider.get("stable") is not True:
         return None
+    evidence = provider.get("evidence")
     if not isinstance(evidence, dict):
         return None
     session = data.get("account_session")
-    fingerprint = session.get("fingerprint") if isinstance(session, dict) else None
+    if not isinstance(session, dict) or session.get("ready") is not True:
+        return None
+    fingerprint = session.get("fingerprint")
     if isinstance(fingerprint, dict):
         fingerprint = fingerprint.get("id")
     if (data.get("ready") is not True or data.get("status") != "healthy"
             or fingerprint != evidence.get("session_fingerprint")
             or session.get("generation") != evidence.get("generation")
-            or (session.get("epoch") is not None and session.get("epoch") != evidence.get("epoch"))):
+            or session.get("epoch") != evidence.get("epoch")):
         return None
     if (evidence.get("provider") != expected_provider
             or evidence.get("config_revision") != expected_revision

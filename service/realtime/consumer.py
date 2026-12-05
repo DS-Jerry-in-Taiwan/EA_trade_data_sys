@@ -155,6 +155,11 @@ class TickConsumer:
         if (not required.issubset(event)
                 or event["version"] != PROTOCOL_VERSION or event["type"] != "tick"):
             return
+        if self.expected_provider_selection is None and "provider" in event:
+            with self._lock:
+                self._ticks.clear()
+                self._session_identity = None
+            return
         if self.expected_provider_selection is not None and any(
                 event.get(key) != self.expected_provider_selection.get(key)
                 for key in ('provider', 'config_revision', 'session_fingerprint')

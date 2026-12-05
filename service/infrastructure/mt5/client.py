@@ -52,6 +52,7 @@ class MT5Client:
         self._session_monitor_stop = threading.Event()
         self._session_monitor_thread = None
         self._session_snapshot = self._session_guard.status()
+        self._published_mapping = None
         self._connector = None
         self._mt5 = None
         self._resolver = None
@@ -202,9 +203,20 @@ class MT5Client:
         with self._session_snapshot_lock:
             return dict(self._session_snapshot)
 
+    @property
+    def published_mapping(self):
+        """Read the immutable mapping without waiting for a running MT5 call."""
+        with self._session_snapshot_lock:
+            if not self._session_snapshot.get("ready"):
+                return None
+            return self._published_mapping
+
     def _publish_session_status_unsafe(self):
         with self._session_snapshot_lock:
             self._session_snapshot = self._session_guard.status()
+            self._published_mapping = (
+                getattr(self._resolver, "snapshot", None) if self._mt5 is not None else None
+            )
 
     def _mark_session_refreshing(self):
         with self._session_snapshot_lock:
@@ -240,7 +252,9 @@ class MT5Client:
             try:
                 with self._lock:
                     try:
-                        self._ensure_connected_unsafe()
+                        connected = self._ensure_connected_unsafe()
+                        if connected and self._symbol_routing is not None and self._resolver is None:
+                            self.init_resolver(())
                     except Exception:
                         self._session_guard.mark_disconnected()
                     self._publish_session_status_unsafe()
@@ -354,6 +368,7 @@ class MT5Client:
             self._resolver_symbols = self._resolver_scope(configured_symbols)
             self._resolver = self._create_resolver_unsafe()
             self._initialize_resolver_unsafe(self._resolver)
+            self._publish_session_status_unsafe()
 
     def _session_binding_unsafe(self):
         status = self._session_guard.status()
