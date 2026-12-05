@@ -63,7 +63,9 @@ instrument and session binding across the rollout.
 
 In selected mode the Execution quote and risk responses keep the TradeBot JSON
 contract and include the snapshot in the `X-Symbol-Mapping` response header.
-An open Execution position reports its original native instrument in `symbol`.
+An open Execution position reports the logical symbol in `symbol` when its
+native instrument is in the selected table, the same as orders and deals.
+A position on an instrument outside the selected table keeps its native name.
 The authenticated Data positions route also exposes `broker_symbol` and the
 observed session fingerprint. Restarting Execution changes its epoch and
 invalidates authorizations bound to the earlier process.
