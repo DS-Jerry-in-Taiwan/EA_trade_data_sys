@@ -8,6 +8,7 @@ from service.config import Settings, load_settings
 from service.infrastructure.ipc.tick_protocol import DEFAULT_SOCKET_PATH, PROTOCOL_VERSION
 from service.infrastructure.mt5.client import MT5Client
 from service.infrastructure.mt5.session import session_identity
+from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
 from service.infrastructure.status.component_status import atomic_write_status
 from service.config.time import normalize_mt5_epoch
 from service.realtime.publisher import TickPublisher
@@ -59,11 +60,34 @@ class TickService:
         if identity is None:
             return None
         identity['session_epoch'] = self.session_epoch
+        evidence = self._routing_evidence()
+        if evidence is not None:
+            identity.update(evidence)
         self._last_session_identity = identity
         return identity
 
+    def _routing_evidence(self):
+        routing = getattr(self.mt5_client, '_symbol_routing', None)
+        if routing is None:
+            return None
+        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
+        if snapshot is None:
+            return None
+        return {
+            'provider': snapshot.provider,
+            'config_revision': snapshot.config_revision,
+            'mapping_digest': snapshot.mapping_digest,
+            'catalog_digest': snapshot.catalog_digest,
+        }
+
     def _publish_status(self, state, **details):
         try:
+            identity = self._session_identity()
+            if identity is not None:
+                details.update({key: identity[key] for key in (
+                    'session_fingerprint', 'session_generation', 'provider',
+                    'config_revision', 'mapping_digest', 'catalog_digest')
+                    if key in identity})
             return atomic_write_status(
                 self.status_path, 'tick_service', state, symbols=self.symbols, **details
             )
@@ -77,12 +101,20 @@ class TickService:
             self._resolver_initialized = False
             return {}, False
         if not self._resolver_initialized:
-            self.mt5_client.init_resolver(self.symbols)
+            try:
+                self.mt5_client.init_resolver(self.symbols)
+            except SymbolResolutionError as exc:
+                print(f'[TickService] Resolver initialization failed: {exc}')
+                return {}, False
             self._resolver_initialized = True
             resolver = getattr(self.mt5_client, '_resolver', None)
             if resolver and resolver.unresolved:
                 print(f'[TickService] WARNING: Unresolved symbols: {resolver.unresolved}')
         identity = self._session_identity()
+        if getattr(self.mt5_client, '_symbol_routing', None) is not None and (
+                identity is None or any(key not in identity for key in (
+                    'provider', 'config_revision', 'mapping_digest', 'catalog_digest'))):
+            return {}, False
         result = {}
         for symbol in self.symbols:
             try:
@@ -112,6 +144,10 @@ class TickService:
                     if identity is not None:
                         result[symbol].update(identity)
                     print(f'[{datetime.now()}] {symbol}: Bid={tick.bid}, Ask={tick.ask}')
+            except SymbolResolutionError as exc:
+                print(f'[{datetime.now()}] Error fetching {symbol}: {exc}')
+                self._resolver_initialized = False
+                return {}, False
             except Exception as exc:
                 print(f'[{datetime.now()}] Error fetching {symbol}: {exc}')
                 self.mt5_client.reset()
@@ -133,7 +169,8 @@ class TickService:
             return None
         return {
             key: first[key]
-            for key in ('session_fingerprint', 'session_generation', 'session_epoch')
+            for key in ('session_fingerprint', 'session_generation', 'session_epoch',
+                        'provider', 'config_revision', 'mapping_digest', 'catalog_digest')
             if key in first
         } or None
 

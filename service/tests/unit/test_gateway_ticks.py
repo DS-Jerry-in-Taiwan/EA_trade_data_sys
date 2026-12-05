@@ -79,3 +79,25 @@ def test_gateway_has_no_tick_fetcher_or_mt5_tick_polling():
         assert "TickFetcher" not in source
         assert not any(isinstance(node, ast.Attribute) and node.attr == "symbol_info_tick"
                        for node in ast.walk(tree))
+
+
+def test_subscribed_socket_fences_live_provider_digest(monkeypatch):
+    context = gateway.gateway.context
+    selection = {"provider": "A", "config_revision": "1", "session_fingerprint": "demo"}
+    evidence = dict(selection, mapping_digest="new-map", catalog_digest="catalog")
+    monkeypatch.setattr(context, "provider_selection", selection)
+    monkeypatch.setattr(context, "provider_evidence_reader", lambda: evidence)
+    monkeypatch.setattr(gateway.tick_consumer, "get", lambda symbol: None)
+    socket = gateway.socketio.test_client(gateway.app)
+    try:
+        socket.emit("subscribe", {"symbol": "XAUUSDm"})
+        socket.get_received()
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
+        tick = dict(evidence, symbol="XAUUSDm", bid=1.0, ask=2.0, received_at=now)
+        gateway.tick_consumer.on_tick(dict(tick, mapping_digest="stale-map"))
+        assert not socket.get_received()
+        gateway.tick_consumer.on_tick(tick)
+        assert any(row["name"] == "tick" for row in socket.get_received())
+    finally:
+        socket.disconnect()

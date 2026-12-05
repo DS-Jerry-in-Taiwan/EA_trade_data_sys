@@ -263,7 +263,8 @@ def test_unrepresentable_trade_deal_fails_mapping(changes):
     assert error.value.code == "mt5_deal_mapping_error"
 
 
-def test_order_list_and_lookup_use_original_durable_intent_and_logical_alias(tmp_path):
+@pytest.mark.parametrize("routed", [False, True])
+def test_order_list_and_lookup_use_original_durable_intent_and_logical_alias(tmp_path, routed):
     payload = {
         "request_id": "original-request", "submitted_at": "2026-01-01T00:00:00Z",
         "intent": {
@@ -276,15 +277,18 @@ def test_order_list_and_lookup_use_original_durable_intent_and_logical_alias(tmp
     account = SimpleNamespace(login=123, server="demo-test", trade_mode=0)
     session = AccountSessionGuard().observe_account_info(account)
     expected = {"generation": session["generation"], "fingerprint": session["fingerprint"]["id"]}
+    native = "XAUUSD247m" if routed else "GOLD.sim"
+    if routed:
+        payload["routing_binding"] = {"native_symbol": native}
     store.reserve("original-client", "fingerprint", "original-request", payload=payload, session=expected)
     module = SimpleNamespace(
-        orders_get=lambda: [raw_order()], history_orders_get=lambda *_args: [],
+        orders_get=lambda: [raw_order(symbol=native)], history_orders_get=lambda *_args: [],
         account_info=lambda: account, ACCOUNT_TRADE_MODE_DEMO=0, ACCOUNT_TRADE_MODE_REAL=2,
     )
 
     class AliasClient(SessionClient):
-        def logical_symbol(self, _broker_name):
-            return "XAUUSDm"
+        def logical_symbol(self, broker_name):
+            return broker_name if routed else "XAUUSDm"
 
     adapter = MT5ExecutionAdapter(AliasClient(module, session))
     adapter.bind_idempotency_store(store)

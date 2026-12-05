@@ -38,3 +38,16 @@ def test_gap_classification_is_restricted(fixtures):
     payload["history"]["gaps"][0]["classification"] = "guessed"
     with pytest.raises(MetadataContractError):
         validate_history_session_metadata(payload)
+
+
+def test_routed_history_metadata_requires_complete_evidence(fixtures):
+    payload = fixtures["valid"]
+    evidence = dict(provider="venue-b", config_revision="2", mapping_digest="map-b",
+                    catalog_digest="catalog", session_fingerprint="opaque")
+    payload["history"].update(evidence)
+    assert validate_history_session_metadata(payload)["history"]["provider"] == "venue-b"
+    for key in evidence:
+        partial = dict(payload, history=dict(payload["history"]))
+        del partial["history"][key]
+        with pytest.raises(MetadataContractError):
+            validate_history_session_metadata(partial)

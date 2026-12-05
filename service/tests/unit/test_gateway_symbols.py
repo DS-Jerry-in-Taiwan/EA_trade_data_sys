@@ -251,3 +251,31 @@ def test_position_alias_is_rebuilt_after_account_switch():
     assert client.session_status()["ready"] is True
     assert service.get_positions("XAUUSDm")[0]["symbol"] == "XAUUSDm"
     assert module.position_filters[-1] == {"symbol": "XAU_USD"}
+
+
+def test_position_keeps_native_instrument_when_logical_name_moves(monkeypatch):
+    from service.infrastructure.mt5.session import AccountSessionGuard
+    module = CatalogMT5(["XAUUSDm", "XAUUSD247m"])
+    status = AccountSessionGuard().observe_account_info(
+        module.info, demo_trade_mode=0, real_trade_mode=2,
+    )
+    fingerprint = status["fingerprint"]["id"]
+    cfg = Settings.from_mapping({
+        "symbol_routing": {"provider": "new", "config_revision": "v2",
+                           "session_fingerprint": fingerprint,
+                           "providers": {"new": {"XAUUSDm": "XAUUSD247m"}}},
+        "tick_service": {"symbols": ["XAUUSDm"]},
+        "history_service": {"symbols": [{"name": "XAUUSDm"}]},
+    }, environ={})
+    mt5 = MT5Client(settings=cfg, connector_factory=lambda **_: Connector(module))
+    module.positions = [SimpleNamespace(symbol=name, ticket=i) for i, name in
+                        enumerate(["XAUUSDm", "XAUUSD247m"], start=1)]
+    try:
+        api = positions_client(AccountService(settings=cfg, mt5_client=mt5), monkeypatch)
+        result = api.get("/api/v1/positions", headers={"X-API-Key": "test-key"})
+        assert result.status_code == 200
+        rows = result.get_json()
+        assert [r["broker_symbol"] for r in rows] == ["XAUUSDm", "XAUUSD247m"]
+        assert all(r["session_fingerprint"] == fingerprint for r in rows)
+    finally:
+        mt5.shutdown()

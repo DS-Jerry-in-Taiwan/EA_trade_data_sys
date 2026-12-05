@@ -115,7 +115,7 @@ paths:
         - ApiKeyAuth: []
       responses:
         '200':
-          description: Open positions
+          description: Open positions. In selected provider mode each row includes the original broker_symbol and opaque session_fingerprint.
         '401':
           description: API key is missing or invalid
   /api/v1/history/deals:
@@ -366,6 +366,10 @@ components:
       description: Persisted-history qualification metadata. Unknown states are invalid and must fail closed.
       required: [state, logical_symbol, source_symbol, timeframe, bars, minimum_bars, source_exhausted, session_generation, session_state, provenance_id, calendar_revision, effective_from, effective_until, gaps]
       properties:
+        provider: {type: string, minLength: 1}
+        config_revision: {type: string, minLength: 1}
+        mapping_digest: {type: string, minLength: 1}
+        catalog_digest: {type: string, minLength: 1}
         state:
           type: string
           enum: [ready, insufficient, error]
@@ -459,6 +463,11 @@ components:
       additionalProperties: false
       required: [schema_version, status, ready, heartbeat, history, cache_readiness, publication_version]
       properties:
+        provider: {type: string, minLength: 1}
+        config_revision: {type: string, minLength: 1}
+        mapping_digest: {type: string, minLength: 1}
+        catalog_digest: {type: string, minLength: 1}
+        session_fingerprint: {type: string, minLength: 1}
         schema_version:
           type: integer
           enum: [1]
@@ -493,7 +502,7 @@ components:
         storage_id: {type: string, nullable: true}
     Health:
       type: object
-      required: [status, ready, gateway, tick_service, history_service, tick_ipc_connected, symbols_tracked, fresh_symbols, timestamp]
+      required: [status, ready, gateway, tick_service, history_service, tick_ipc_connected, symbols_tracked, fresh_symbols, timestamp, symbol_provider]
       properties:
         status:
           type: string
@@ -515,6 +524,8 @@ components:
         account_session:
           type: object
           description: Non-sensitive health session status; the health payload may include deployment-specific readiness details.
+        symbol_provider:
+          $ref: '#/components/schemas/SymbolProviderHealth'
         tick_ipc_connected:
           type: boolean
         symbols_tracked:
@@ -528,6 +539,32 @@ components:
         timestamp:
           type: string
           format: date-time
+    SymbolProviderHealth:
+      type: object
+      required: [mode, ready, evidence]
+      properties:
+        mode: {type: string, enum: [legacy, selected]}
+        ready: {type: boolean}
+        peer_match: {type: boolean}
+        stable: {type: boolean}
+        tick_worker_match: {type: boolean}
+        history_worker_match: {type: boolean}
+        evidence:
+          oneOf:
+            - $ref: '#/components/schemas/SymbolProviderEvidence'
+            - {type: object, nullable: true, enum: [null]}
+    SymbolProviderEvidence:
+      type: object
+      additionalProperties: false
+      required: [provider, config_revision, mapping_digest, catalog_digest, session_fingerprint, generation, epoch]
+      properties:
+        provider: {type: string, minLength: 1}
+        config_revision: {type: string, minLength: 1}
+        mapping_digest: {type: string, minLength: 1}
+        catalog_digest: {type: string, minLength: 1}
+        session_fingerprint: {type: string, minLength: 1}
+        generation: {type: integer, minimum: 1}
+        epoch: {type: string, minLength: 1}
 x-socketio:
   path: /socket.io
   events:

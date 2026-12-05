@@ -20,7 +20,8 @@ _HISTORY_REQUIRED = {
     "source_exhausted", "session_generation", "session_state", "provenance_id",
     "calendar_revision", "effective_from", "effective_until", "gaps",
 }
-_HISTORY = _HISTORY_REQUIRED | {"session_fingerprint"}
+_PROVIDER = {"provider", "config_revision", "mapping_digest", "catalog_digest"}
+_HISTORY = _HISTORY_REQUIRED | {"session_fingerprint"} | _PROVIDER
 _SESSION = {"state", "ready", "generation"}
 _HISTORY_STATES = {"ready", "insufficient", "error"}
 _SESSION_STATES = {"ready", "disconnected", "switch_detected"}
@@ -58,6 +59,11 @@ def validate_history_session_metadata(payload: Mapping) -> dict:
                          ("provenance_id", 256), ("calendar_revision", 256)):
         if not isinstance(history[key], str) or not 0 < len(history[key]) <= maximum:
             raise MetadataContractError(f"invalid history {key}")
+    if _PROVIDER.intersection(history):
+        if "session_fingerprint" not in history or any(
+                not isinstance(history.get(key), str) or not history[key].strip()
+                for key in _PROVIDER):
+            raise MetadataContractError("incomplete history provider evidence")
     if "session_fingerprint" in history:
         value = history["session_fingerprint"]
         if not isinstance(value, str) or not 0 < len(value) <= 256:

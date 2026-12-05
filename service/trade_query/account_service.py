@@ -102,7 +102,16 @@ class AccountService:
                 positions = module.positions_get()
             result = []
             for p in positions or ():
+                origin = {}
+                if self.settings.symbol_routing is not None:
+                    native = getattr(p, 'symbol', None)
+                    snapshot = self.mt5_client.mapping_snapshot
+                    if not native or snapshot is None or not snapshot.ready:
+                        raise TradeQueryError('mt5_unavailable', 'Position origin is unavailable', 503)
+                    origin = {'broker_symbol': native,
+                              'session_fingerprint': snapshot.session_fingerprint}
                 result.append({
+                    **origin,
                     'ticket': getattr(p, 'ticket', None),
                     'symbol': self._public_symbol(getattr(p, 'symbol', symbol)),
                     'type': 'BUY' if getattr(p, 'type', 0) == 0 else 'SELL',

@@ -94,3 +94,31 @@ def test_openapi_quote_risk_required_facts():
     assert {"/symbols/{symbol}/quote","/symbols/{symbol}/risk"} <= set(spec["paths"])
     required = spec["components"]["schemas"]["RiskEnvelope"]["allOf"][1]["properties"]["data"]["required"]
     assert {"loss_tick_value","account_currency","close_deviation_points","risk_ready"} <= set(required)
+
+
+@pytest.mark.parametrize("suffix", ["quote", "risk"])
+def test_selected_gold_decodes_with_actual_tradebot(tmp_path, monkeypatch, suffix):
+    import json
+    from service.tests.unit.test_execution_api import _bot_contracts
+    _bot_contracts()
+    from src.execution.quote_risk_contracts import ExecutionQuote, ExecutionRisk, decode_evidence
+    from service.execution.app import ExecutionContext, create_execution_app
+    from service.execution.idempotency import IdempotencyStore
+    from service.infrastructure.mt5.symbol_resolver import SymbolMappingSnapshot
+
+    a, _ = adapter()
+    native = "XAUUSD247m"
+    a.client.resolve = lambda logical: native
+    a.client.mapping_snapshot = SymbolMappingSnapshot(
+        mapping_revision=1, session_fingerprint="synthetic", session_generation=7,
+        catalog_digest="catalog", mapping_digest="map-b", mapping={"XAUUSDm": native},
+        reverse_mapping={native: "XAUUSDm"}, provider="B", config_revision="2",
+    )
+    monkeypatch.setenv("READONLY_API_KEY", "synthetic-only")
+    app = create_execution_app(ExecutionContext(a, IdempotencyStore(tmp_path / "db")))
+    response = app.test_client().get(f"/api/v1/symbols/XAUUSDm/{suffix}",
+                                     headers={"X-API-Key": "synthetic-only"})
+    assert response.status_code == 200
+    evidence = decode_evidence(response.json, ExecutionRisk if suffix == "risk" else ExecutionQuote)
+    assert evidence.symbol == "XAUUSDm" and evidence.broker_symbol == native
+    assert json.loads(response.headers["X-Symbol-Mapping"])["provider"] == "B"
