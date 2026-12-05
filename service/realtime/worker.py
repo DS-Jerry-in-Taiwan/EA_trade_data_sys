@@ -146,6 +146,7 @@ class TickService:
                     print(f'[{datetime.now()}] {symbol}: Bid={tick.bid}, Ask={tick.ask}')
             except SymbolResolutionError as exc:
                 print(f'[{datetime.now()}] Error fetching {symbol}: {exc}')
+                self._resolver_initialized = False
                 return {}, False
             except Exception as exc:
                 print(f'[{datetime.now()}] Error fetching {symbol}: {exc}')

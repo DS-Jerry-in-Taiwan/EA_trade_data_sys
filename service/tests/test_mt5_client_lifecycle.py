@@ -504,14 +504,20 @@ def test_tick_mapping_failure_preserves_worker_and_peer_sessions(tmp_path, failu
     from service.realtime.worker import TickService
 
     account = SimpleNamespace(login=123, server='Synthetic Demo', trade_mode=0)
-    terminal = SimpleNamespace(account=account, tick_requests=[])
+    terminal = SimpleNamespace(
+        account=account,
+        catalog=None if failure == 'missing_catalog' else ['XAUUSDm'],
+        tick_requests=[],
+    )
 
     class AttachedMT5(RealisticPymt5linuxMT5):
         def account_info(self):
             return terminal.account
 
         def symbols_get(self):
-            return None if failure == 'missing_catalog' else [SimpleNamespace(name='XAUUSDm')]
+            if terminal.catalog is None:
+                return None
+            return [SimpleNamespace(name=symbol) for symbol in terminal.catalog]
 
         def symbol_info_tick(self, name):
             terminal.tick_requests.append(name)
@@ -553,3 +559,73 @@ def test_tick_mapping_failure_preserves_worker_and_peer_sessions(tmp_path, failu
     assert worker_mt5.transport.close_calls == 0
     assert peer.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
     assert (worker.session_status(), peer.session_status()) == before
+
+    terminal.catalog = ['XAUUSDm', 'BTC_USD', 'XAU_USD']
+    ticks, healthy = service.fetch_ticks()
+
+    assert healthy is True
+    assert list(ticks) == ['XAUUSDm']
+    expected_alias = 'XAUUSDm' if failure == 'incomplete_provider' else 'XAU_USD'
+    assert terminal.tick_requests == [expected_alias]
+    assert worker_mt5.shutdown_calls == 0
+    assert worker_mt5.transport.close_calls == 0
+    assert (worker.session_status(), peer.session_status()) == before
+
+
+def test_client_reconnects_after_account_info_transport_failure():
+    from types import SimpleNamespace
+
+    account = SimpleNamespace(login=123, server='Synthetic Demo', trade_mode=0)
+
+    class InterruptibleMT5(SessionMT5):
+        broken = False
+
+        def account_info(self):
+            if self.broken:
+                raise EOFError('broken RPC stream')
+            return super().account_info()
+
+    first, second = InterruptibleMT5(account), SessionMT5(account)
+    client = MT5Client(ConnectorFactory([first, second]))
+    assert client.ensure_connected()
+
+    first.info = None
+    assert not client.ensure_connected()
+    assert first.transport.close_calls == 0
+    first.info = account
+    assert client.ensure_connected()
+
+    first.broken = True
+    assert not client.ensure_connected()
+    assert first.transport.close_calls == 1
+    assert client.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    client.shutdown()
+
+
+def test_reconnect_keeps_transport_when_catalog_is_unavailable():
+    from types import SimpleNamespace
+    from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
+
+    account = SimpleNamespace(login=123, server='Synthetic Demo', trade_mode=0)
+    first, second = SessionMT5(account), SessionMT5(account)
+    first.symbols_get = lambda: [SimpleNamespace(name='XAUUSDm')]
+    second.symbols_get = lambda: None
+    factory = ConnectorFactory([first, second])
+    client = MT5Client(factory)
+    assert client.ensure_connected()
+    client.init_resolver(['XAUUSDm'])
+    client.reset()
+
+    assert client.ensure_connected()
+    assert client.mapping_snapshot is None
+    with pytest.raises(SymbolResolutionError):
+        client.call(lambda mt5: client.resolve('XAUUSDm'))
+    assert client.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    assert second.transport.close_calls == 0
+
+    second.symbols_get = lambda: [SimpleNamespace(name='XAUUSDm')]
+    client.init_resolver(['XAUUSDm'])
+    assert client.call(lambda mt5: client.resolve('XAUUSDm')) == 'XAUUSDm'
+    assert len(factory.created) == 2
+    client.shutdown()
+    assert second.transport.close_calls == 1

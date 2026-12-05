@@ -126,7 +126,7 @@ class MT5Client:
                 self._reconcile_session_unsafe()
                 return False
             return observed
-        connector = None
+        connector = mt5 = None
         try:
             connector = (
                 self._connector_factory(settings=self._settings)
@@ -150,15 +150,20 @@ class MT5Client:
                 return False
             self._connector = connector
             self._mt5 = mt5
-            self._refresh_resolver_unsafe()
+            try:
+                self._refresh_resolver_unsafe()
+            except SymbolResolutionError:
+                self._resolver = None
             return True
         except ConnectionError:
-            self._close_connection(None, connector)
+            self._session_guard.mark_disconnected()
+            self._close_connection(mt5, connector)
             self._connector = None
             self._mt5 = None
             return False
         except Exception:
-            self._close_connection(None, connector)
+            self._session_guard.mark_disconnected()
+            self._close_connection(mt5, connector)
             self._connector = None
             self._mt5 = None
             raise
@@ -325,6 +330,12 @@ class MT5Client:
             info = account_info()
             demo_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 0)
             real_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_REAL", 2)
+        except (EOFError, OSError):
+            if mt5 is self._mt5:
+                self._reset_unsafe()
+            else:
+                self._session_guard.mark_disconnected()
+            return False
         except Exception:
             self._session_guard.mark_disconnected()
             return False
