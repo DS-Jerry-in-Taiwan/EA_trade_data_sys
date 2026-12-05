@@ -26,13 +26,44 @@ def build_gateway(config_path=None):
     history_interval = history_cfg.update_interval_seconds
     client = MT5Client(symbol_aliases=settings.symbol_aliases, settings=settings)
     account_service = AccountService(settings=settings, mt5_client=client)
-    consumer = TickConsumer(tick_cfg.socket_path or DEFAULT_SOCKET_PATH)
+    provider_selection = (
+        {
+            'provider': settings.symbol_routing.provider,
+            'config_revision': settings.symbol_routing.config_revision,
+            'session_fingerprint': settings.symbol_routing.session_fingerprint,
+        } if settings.symbol_routing is not None else None
+    )
+    def provider_evidence():
+        snapshot = client.mapping_snapshot
+        if settings.symbol_routing is None or snapshot is None or not snapshot.ready:
+            return None
+        return {
+            'provider': snapshot.provider,
+            'config_revision': snapshot.config_revision,
+            'mapping_digest': snapshot.mapping_digest,
+            'catalog_digest': snapshot.catalog_digest,
+            'session_fingerprint': snapshot.session_fingerprint,
+        }
+    consumer = TickConsumer(
+        tick_cfg.socket_path or DEFAULT_SOCKET_PATH,
+        expected_provider_selection=provider_selection,
+    )
     context = GatewayContext(
         tick_consumer=consumer,
         history_query_service=HistoryQueryService(HistoryRepository(
             history_cfg.data_path,
             publication_status=lambda: read_status(
                 history_cfg.status_path, max(history_interval * 3, 30)
+            ),
+            expected_provider_selection=(
+                {
+                    'provider': settings.symbol_routing.provider,
+                    'config_revision': settings.symbol_routing.config_revision,
+                    'session_fingerprint': settings.symbol_routing.session_fingerprint,
+                } if settings.symbol_routing is not None else None
+            ),
+            expected_provider_evidence=(
+                provider_evidence if settings.symbol_routing is not None else None
             ),
         )),
         account_service=account_service,
@@ -49,6 +80,10 @@ def build_gateway(config_path=None):
         history_status_path=history_cfg.status_path,
         history_status_max_age=float(max(history_interval * 3, 30)),
         history_storage_id=history_storage_id(history_cfg.data_path),
+        provider_selection=provider_selection,
+        provider_evidence_reader=(
+            provider_evidence if settings.symbol_routing is not None else None
+        ),
     )
     return create_app(context), client
 

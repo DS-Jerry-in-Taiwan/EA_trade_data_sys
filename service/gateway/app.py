@@ -29,9 +29,21 @@ class GatewayContext:
     history_status_max_age: float
     openapi_path: str = "/app/service/openapi.yaml"
     history_storage_id: str | None = None
+    provider_selection: dict | None = None
+    provider_evidence_reader: object | None = None
 
     def fresh_tick(self, symbol):
         tick = self.tick_consumer.get(symbol)
+        if tick and self.provider_selection is not None and any(
+                tick.get(key) != self.provider_selection.get(key)
+                for key in ('provider', 'config_revision', 'session_fingerprint')):
+            return None
+        if tick and self.provider_evidence_reader is not None:
+            expected = self.provider_evidence_reader()
+            if not isinstance(expected, dict) or any(tick.get(key) != expected.get(key)
+                    for key in ('provider', 'config_revision', 'mapping_digest',
+                                'catalog_digest', 'session_fingerprint')):
+                return None
         return tick if self.tick_consumer.is_fresh(tick, self.tick_max_age) else None
 
 
@@ -90,6 +102,8 @@ def create_app(context):
         history_status_reader=context.status_reader,
         history_status_path=context.history_status_path,
         history_status_max_age=context.history_status_max_age,
+        provider_selection=context.provider_selection,
+        provider_evidence_reader=context.provider_evidence_reader,
     ))
     app.register_blueprint(trade_query.create_blueprint(
         context.account_service,
@@ -101,7 +115,9 @@ def create_app(context):
         context, context.metrics, update_component_metrics, started_at
     ))
     handlers = register_websocket_handlers(
-        socketio, context.tick_consumer, context.tick_max_age
+        socketio, context.tick_consumer, context.tick_max_age,
+        provider_selection=context.provider_selection,
+        provider_evidence_reader=context.provider_evidence_reader,
     )
     app.extensions["gateway_context"] = context
     app.extensions["gateway_ws_handlers"] = handlers

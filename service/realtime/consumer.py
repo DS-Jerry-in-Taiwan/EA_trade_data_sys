@@ -16,12 +16,14 @@ class TickConsumer:
     """Maintain the Gateway's in-memory Tick snapshot from NDJSON events."""
 
     def __init__(self, socket_path=DEFAULT_SOCKET_PATH, on_tick=None,
-                 reconnect_initial=0.1, reconnect_max=5.0, stop_event=None):
+                 reconnect_initial=0.1, reconnect_max=5.0, stop_event=None,
+                 expected_provider_selection=None):
         self.socket_path = socket_path
         self.on_tick = on_tick
         self.reconnect_initial = reconnect_initial
         self.reconnect_max = reconnect_max
         self.stop_event = stop_event if stop_event is not None else threading.Event()
+        self.expected_provider_selection = expected_provider_selection
         self._ticks = {}
         self._lock = threading.RLock()
         self._connected = False
@@ -144,12 +146,22 @@ class TickConsumer:
                     self._ticks.clear()
                     self._session_identity = None
                     return
+            if self.expected_provider_selection is not None:
+                return
         required = {
             "version", "type", "symbol", "bid", "ask", "last", "volume",
             "source_time", "received_at",
         }
         if (not required.issubset(event)
                 or event["version"] != PROTOCOL_VERSION or event["type"] != "tick"):
+            return
+        if self.expected_provider_selection is not None and any(
+                event.get(key) != self.expected_provider_selection.get(key)
+                for key in ('provider', 'config_revision', 'session_fingerprint')
+        ):
+            with self._lock:
+                self._ticks.clear()
+                self._session_identity = None
             return
         if not isinstance(event["symbol"], str) or not event["symbol"]:
             return
@@ -202,7 +214,14 @@ class TickConsumer:
                 or isinstance(generation, bool) or not isinstance(generation, int)
                 or generation < 1 or not isinstance(epoch, str) or not epoch.strip()):
             return "__invalid__"
-        return fingerprint.strip(), generation, epoch.strip()
+        identity = [fingerprint.strip(), generation, epoch.strip()]
+        routing = ("provider", "config_revision", "mapping_digest", "catalog_digest")
+        if any(key in event for key in routing):
+            if any(not isinstance(event.get(key), str) or not event[key].strip()
+                   for key in routing):
+                return "__invalid__"
+            identity.extend(event[key] for key in routing)
+        return tuple(identity)
 
 
 __all__ = ["TickConsumer"]

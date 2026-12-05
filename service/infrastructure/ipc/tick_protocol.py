@@ -228,7 +228,14 @@ class TickPublisher:
                 or isinstance(generation, bool) or not isinstance(generation, int)
                 or generation < 1 or not isinstance(epoch, str) or not epoch.strip()):
             raise ValueError("Tick event has invalid session identity")
-        return fingerprint.strip(), generation, epoch.strip()
+        identity = [fingerprint.strip(), generation, epoch.strip()]
+        routing = ("provider", "config_revision", "mapping_digest", "catalog_digest")
+        if any(key in event for key in routing):
+            if any(not isinstance(event.get(key), str) or not event[key].strip()
+                   for key in routing):
+                raise ValueError("Tick event has incomplete provider identity")
+            identity.extend(event[key] for key in routing)
+        return tuple(identity)
 
     def _remove_stale_socket(self):
         try:

@@ -82,7 +82,14 @@ class TickSnapshotStore:
                 or not isinstance(identity['session_epoch'], str)
                 or not identity['session_epoch'].strip()):
             return None
-        return {key: identity[key] for key in required}
+        normalized = {key: identity[key] for key in required}
+        routing = ('provider', 'config_revision', 'mapping_digest', 'catalog_digest')
+        if any(key in identity for key in routing):
+            if any(not isinstance(identity.get(key), str) or not identity[key].strip()
+                   for key in routing):
+                return None
+            normalized.update({key: identity[key] for key in routing})
+        return normalized
 
     def _read_identity(self):
         try:
