@@ -23,10 +23,20 @@ def _utc(value):
     return parsed
 
 
+def _routing_matches(artifact, selected, fields):
+    """Compare a grant with exact resolver evidence, without suffix inference."""
+    return (
+        isinstance(selected, dict)
+        and all(key in artifact and artifact.get(key) == selected.get(key) for key in fields)
+    )
+
+
 class AuthorizationStore:
-    FIELDS = {"authorization_id", "account_fingerprint", "session_generation", "symbol",
+    LEGACY_FIELDS = {"authorization_id", "account_fingerprint", "session_generation", "symbol",
               "session_epoch", "minimum_volume", "client_order_id", "permissions", "entry_not_before",
               "entry_expires_at", "recovery_expires_at", "abort_owner"}
+    ROUTING_FIELDS = {"provider", "config_revision", "mapping_digest", "catalog_digest", "native_symbol"}
+    FIELDS = LEGACY_FIELDS | ROUTING_FIELDS
 
     def __init__(self, path):
         self.path = str(path)
@@ -44,7 +54,7 @@ class AuthorizationStore:
 
     def provision(self, artifact):
         """Operator-local provisioning only; immutable IDs cannot be overwritten."""
-        if not isinstance(artifact, dict) or set(artifact) != self.FIELDS:
+        if not isinstance(artifact, dict) or set(artifact) not in (self.LEGACY_FIELDS, self.FIELDS):
             raise ValueError("authorization fields must match the strict schema")
         for key in ("authorization_id", "account_fingerprint", "session_epoch", "symbol", "client_order_id", "abort_owner"):
             if not isinstance(artifact[key], str) or not artifact[key].strip():
@@ -65,10 +75,15 @@ class AuthorizationStore:
         start, end, recovery = (_utc(artifact[k]) for k in ("entry_not_before", "entry_expires_at", "recovery_expires_at"))
         if not start < end <= recovery:
             raise ValueError("invalid authorization windows")
+        if set(artifact) == self.FIELDS and any(
+            not isinstance(artifact[key], str) or not artifact[key].strip()
+            for key in self.ROUTING_FIELDS
+        ):
+            raise ValueError("complete provider routing binding required")
         with self._connect() as c:
             c.execute("INSERT INTO demo_authorization(id, artifact) VALUES (?, ?)", (artifact["authorization_id"], json.dumps(artifact, sort_keys=True)))
 
-    def _verified(self, c, auth_id, session):
+    def _verified(self, c, auth_id, session, *, allow_provider_change=False):
         row = c.execute("SELECT * FROM demo_authorization WHERE id=?", (auth_id,)).fetchone()
         if row is None:
             _deny("authorization_required", "Scoped operator authorization is required")
@@ -84,6 +99,11 @@ class AuthorizationStore:
             _deny("authorization_demo_required", "Verified Demo account is required")
         if fp != artifact["account_fingerprint"] or session.get("generation") != artifact["session_generation"] or session.get("epoch") != artifact["session_epoch"]:
             _deny("authorization_session_changed", "Account/session changed; operator escalation required")
+        selected = session.get("symbol_routing")
+        artifact_is_routed = self.ROUTING_FIELDS.issubset(artifact)
+        if not allow_provider_change and (selected or artifact_is_routed):
+            if not _routing_matches(artifact, selected, self.ROUTING_FIELDS):
+                _deny("authorization_provider_changed", "Authorization is bound to another symbol provider")
         return row, artifact
 
     def claim_entry(self, auth_id, session, payload, now=None):
@@ -137,7 +157,12 @@ class AuthorizationStore:
     validate_entry = authorize_entry
 
     def _exit(self, c, auth_id, session, operation, target_id, now):
-        row, a = self._verified(c, auth_id, session)
+        row, a = self._verified(c, auth_id, session, allow_provider_change=True)
+        if session.get("symbol_routing") and (
+            not self.ROUTING_FIELDS.issubset(a)
+            or any(not isinstance(a.get(key), str) or not a[key].strip() for key in self.ROUTING_FIELDS)
+        ):
+            _deny("authorization_provider_binding_missing", "Original provider and native symbol binding is required for exit")
         field = {"cancel": "order_id", "close": "position_id"}.get(operation)
         if not field or operation not in a["permissions"] or not row[field] or row[field] != str(target_id):
             _deny("authorization_exit_scope_mismatch", "Exit target is not verified authorized exposure")
@@ -192,7 +217,9 @@ class AuthorizationStore:
     def scope(self, auth_id, session):
         """Internal verified scope; never serialize as a public health response."""
         with self._connect() as c:
-            row, artifact = self._verified(c, auth_id, session)
+            row, artifact = self._verified(c, auth_id, session, allow_provider_change=True)
+            if session.get("symbol_routing") and not self.ROUTING_FIELDS.issubset(artifact):
+                _deny("authorization_provider_binding_missing", "Original provider and native symbol binding is required for exit")
             return dict(artifact, order_id=row["order_id"], position_id=row["position_id"], entry_claimed=bool(row["claim"]))
 
     def find_by_client(self, client_order_id, session):

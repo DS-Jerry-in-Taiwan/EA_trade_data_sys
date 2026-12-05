@@ -314,13 +314,15 @@ components:
               $ref: '#/components/schemas/ExecutionHealth'
     ExecutionHealth:
       type: object
-      required: [status, ready, mt5_connected, account_mode, account_session, mutation_enabled, account_policy, mutation_ready, execution_authorization]
+      required: [status, ready, mt5_connected, account_mode, account_session, symbol_provider, mutation_enabled, account_policy, mutation_ready, execution_authorization]
       properties:
         status: {type: string, enum: [healthy, unhealthy]}
         ready: {type: boolean}
         mt5_connected: {type: boolean}
         account_mode: {type: string, enum: [DEMO, NON_DEMO_OR_UNKNOWN]}
         account_session: {type: object}
+        symbol_provider:
+          $ref: '#/components/schemas/SymbolProviderHealth'
         mutation_enabled: {type: boolean}
         account_policy: {type: string}
         mutation_ready: {type: boolean}
@@ -343,6 +345,30 @@ components:
                 enabled: {type: boolean}
                 scope: {type: string, enum: [verified_authorized_exposure]}
                 session_change: {type: string, enum: [operator_escalation]}
+    SymbolProviderHealth:
+      type: object
+      required: [mode, ready, evidence]
+      properties:
+        mode: {type: string, enum: [legacy, selected]}
+        ready: {type: boolean}
+        peer_match: {type: boolean}
+        stable: {type: boolean}
+        evidence:
+          oneOf:
+            - $ref: '#/components/schemas/SymbolProviderEvidence'
+            - type: 'null'
+    SymbolProviderEvidence:
+      type: object
+      additionalProperties: false
+      required: [provider, config_revision, mapping_digest, catalog_digest, session_fingerprint, generation, epoch]
+      properties:
+        provider: {type: string, minLength: 1}
+        config_revision: {type: string, minLength: 1}
+        mapping_digest: {type: string, minLength: 1}
+        catalog_digest: {type: string, minLength: 1}
+        session_fingerprint: {type: string, minLength: 1}
+        generation: {type: integer, minimum: 1}
+        epoch: {type: string, minLength: 1}
     SymbolEnvelope:
       allOf:
         - $ref: '#/components/schemas/SuccessEnvelope'
