@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: MT5 Data API
-  version: 4.0.0
+  version: 4.1.0
   description: |
     Sole external interface for real-time Tick delivery, persisted historical
     rates and read-only account queries. Tick data reaches Gateway from Tick
