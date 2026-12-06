@@ -221,3 +221,22 @@ def test_export_does_not_infer_stop_loss_or_start_flat():
     result = build(FakeClient(deals=[deal(ticket=1)], orders={20: [order()]}, bars=[]))
     assert "start_flat" not in result["manifest.json"]
     assert result["orders.csv"][0]["stop_loss"] == ""
+
+
+def test_missing_referenced_order_is_counted_not_invented():
+    result = build(FakeClient(deals=[deal(ticket=1, order=20)], orders={}, bars=[]))
+
+    assert result["orders.csv"] == []
+    assert result["manifest.json"]["missing_referenced_orders"] == 1
+    assert result["diagnostics"]["missing_referenced_orders"] == 1
+    assert result["diagnostics"]["status"] == "partial"
+
+
+def test_independent_accounting_deals_are_excluded_and_counted():
+    balance = deal(ticket=9, order=0, typ=2, symbol="", entry=0, profit=100.0)
+    trade = deal(ticket=1, order=20)
+    result = build(FakeClient(deals=[balance, trade], orders={20: [order()]}, bars=[]))
+
+    assert [row["deal_id"] for row in result["deals.csv"]] == [1]
+    assert result["manifest.json"]["excluded_independent_accounting_deals"] == 1
+    assert result["diagnostics"]["excluded_independent_accounting_deals"] == 1

@@ -314,3 +314,4 @@ verified. A successful history query with no matching deals reports `empty`
 leaves the destination absent. The manifest records coverage and missing
 order counts. Linked orders include placements made before the window.
 Keep the files private because they still contain transaction identifiers.
+The exporter runs on Linux only (it publishes with `renameat2(RENAME_NOREPLACE)`); it does not run under Wine Python.
