@@ -117,3 +117,42 @@ def test_data_and_execution_clients_build_the_same_scope_from_different_subsets(
             client.shutdown()
     assert snapshots[0].mapping_digest == snapshots[1].mapping_digest
     assert dict(snapshots[0].mapping) == {"XAUUSDm": "XAUUSDm", "EURUSDm": "EURUSDm"}
+
+
+def test_monitor_retries_selected_catalog_without_bumping_the_session():
+    # An API process in selected mode relies on the session monitor to build
+    # the mapping. A catalog that is unavailable at startup must be retried.
+    # The terminal and account stay the same, so the generation must not move.
+    from service.infrastructure.mt5.client import MT5Client
+    from service.infrastructure.mt5.session import AccountSessionGuard
+
+    account = SimpleNamespace(login=123, server="Synthetic Demo", trade_mode=0)
+    fingerprint = AccountSessionGuard().observe_account_info(
+        account, demo_trade_mode=0, real_trade_mode=2)["fingerprint"]["id"]
+    settings = Settings.from_mapping({
+        "symbol_routing": routing(provider="247", fingerprint=fingerprint),
+        "tick_service": {"symbols": ["XAUUSDm"]},
+        "history_service": {"symbols": [{"name": "XAUUSDm", "timeframes": ["M5"]}]},
+    }, environ={})
+    catalog = {"names": None}
+    terminal = SimpleNamespace(
+        account_info=lambda: account, ACCOUNT_TRADE_MODE_DEMO=0, ACCOUNT_TRADE_MODE_REAL=2,
+        symbols_get=lambda: (None if catalog["names"] is None
+                             else [SimpleNamespace(name=n) for n in catalog["names"]]),
+    )
+    client = MT5Client(settings=settings, connector_factory=lambda **_: SimpleNamespace(
+        connect=lambda: terminal, release=lambda _mt5: None))
+
+    client._monitor_session_once()
+    first = client.session_status()
+    for _ in range(3):
+        client._monitor_session_once()
+    assert client.published_mapping is None
+    assert client.session_status()["state"] == "ready"
+    assert client.session_status()["generation"] == first["generation"]
+
+    catalog["names"] = ["XAUUSD247m"]
+    client._monitor_session_once()
+    assert client.published_mapping is not None
+    assert client.published_mapping.mapping["XAUUSDm"] == "XAUUSD247m"
+    assert client.session_status()["generation"] == first["generation"]

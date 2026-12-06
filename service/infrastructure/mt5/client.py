@@ -263,16 +263,23 @@ class MT5Client:
         while not self._session_monitor_stop.is_set():
             self._mark_session_refreshing()
             try:
-                with self._lock:
-                    try:
-                        connected = self._ensure_connected_unsafe()
-                        if connected and self._symbol_routing is not None and self._resolver is None:
-                            self.init_resolver(())
-                    except Exception:
-                        self._session_guard.mark_disconnected()
-                    self._publish_session_status_unsafe()
+                self._monitor_session_once()
             finally:
                 self._session_monitor_stop.wait(1.0)
+
+    def _monitor_session_once(self):
+        with self._lock:
+            try:
+                connected = self._ensure_connected_unsafe()
+                if connected and self._symbol_routing is not None and self._resolver is None:
+                    self.init_resolver(())
+            except SymbolResolutionError:
+                # A catalog failure is not a session failure. The mapping
+                # stays unpublished and the next pass retries it.
+                pass
+            except Exception:
+                self._session_guard.mark_disconnected()
+            self._publish_session_status_unsafe()
 
     def transition_detected(self):
         """Whether the most recent ensure attempt observed a session switch."""
@@ -386,7 +393,14 @@ class MT5Client:
                 raise ConnectionError("MT5 account session is not ready")
             self._resolver_symbols = self._resolver_scope(configured_symbols)
             self._resolver = self._create_resolver_unsafe()
-            self._initialize_resolver_unsafe(self._resolver)
+            try:
+                self._initialize_resolver_unsafe(self._resolver)
+            except SymbolResolutionError:
+                # Callers retry only when no resolver is set. Do not keep a
+                # resolver whose catalog read failed.
+                self._resolver = None
+                self._publish_session_status_unsafe()
+                raise
             self._publish_session_status_unsafe()
 
     def _session_binding_unsafe(self):
