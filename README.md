@@ -278,3 +278,40 @@ docker exec trade-data-service wine python /app/download.py
 ---
 
 *README v3.1.0 — Updated 2026-11-16*
+
+## Read-only replay export
+
+Run the exporter from the repository root after selecting the intended account
+in the MT5 terminal. It reads through `MT5Client`, requires effective
+`connection.mode: terminal`, and never shuts down the terminal:
+
+```sh
+python3 -m service.entrypoints.replay_export \
+  --profile research-demo \
+  --identity-file /secure/operator/mt5-identities.json \
+  --symbol XAUUSDm --start 2026-10-01T00:00:00Z \
+  --end 2026-10-08T00:00:00Z --timeframe M5 \
+  --output-dir /secure/exports/xau-week-1
+```
+
+The identity file is operator managed, owned by the invoking user, and must
+have mode `0600`. Its format is `{"profiles":{"research-demo":"<expected
+observed session fingerprint>"}}`. Keep it outside the repository. The
+profile alias is resolved only in memory; the identity and actual observed
+fingerprint are not included in the export or console receipt.
+
+`--output-dir` must not exist. Its parent must already be an owner-only
+directory owned by the invoking user (for example, create it with `umask 077`
+and `mkdir -m 700`). Publication is atomic and refuses to replace an existing
+destination. The directory contains `manifest.json`, `deals.csv`, `orders.csv`,
+and `bars.csv`. The symbol is the exact native MT5 name. Use a window of at
+most seven elapsed days with explicit UTC offsets and up to millisecond
+precision, and an explicitly sourced broker time policy. The exporter reads
+closed intraday bars directly from the connected terminal. It reports
+`partial` (exit 1) for nonempty trade exports until calendar coverage can be
+verified. A successful history query with no matching deals reports `empty`
+(exit 0), independently of bar coverage. A failed export returns exit 2 and
+leaves the destination absent. The manifest records coverage and missing
+order counts. Linked orders include placements made before the window.
+Keep the files private because they still contain transaction identifiers.
+The exporter runs on Linux only (it publishes with `renameat2(RENAME_NOREPLACE)`); it does not run under Wine Python.
