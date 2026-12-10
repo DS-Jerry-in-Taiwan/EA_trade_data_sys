@@ -146,7 +146,15 @@ def _broker_time(raw: Mapping[str, Any]) -> BrokerTimeSettings:
     value = _section(raw, "broker_time")
     timezone_name = _str(value.get("timezone"), "UTC").strip()
     source = _str(value.get("source"), "configuration").strip() or "configuration"
-    settings = BrokerTimeSettings(timezone=timezone_name, source=source, schedule=parse_schedule(value.get("schedule")))
+    raw_timezone, raw_source = value.get("timezone"), value.get("source")
+    documented = (
+        isinstance(raw_timezone, str) and bool(raw_timezone.strip())
+        and isinstance(raw_source, str) and bool(raw_source.strip())
+    )
+    settings = BrokerTimeSettings(
+        timezone=timezone_name, source=source,
+        schedule=parse_schedule(value.get("schedule")), documented=documented,
+    )
     if not settings.schedule and settings.timezone != "UTC":
         raise ValueError("broker_time requires a validity-bounded schedule")
     return settings

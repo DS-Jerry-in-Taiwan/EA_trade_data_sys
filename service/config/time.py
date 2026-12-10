@@ -28,6 +28,14 @@ class BrokerTimeSettings:
     timezone: str = "UTC"
     source: str = "configuration"
     schedule: tuple[BrokerTimeWindow, ...] = ()
+    # True only when YAML states both timezone and source; the "UTC" default
+    # is a placeholder and must never be reported as broker evidence.
+    documented: bool = False
+
+    @property
+    def documented_timezone(self) -> str | None:
+        """Return the timezone only when configuration documents its origin."""
+        return self.timezone if self.documented else None
 
     def offset_for(self, wall_clock: datetime) -> int:
         if wall_clock.tzinfo is not None:
