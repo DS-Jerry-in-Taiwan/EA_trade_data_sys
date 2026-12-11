@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from math import isfinite
 from typing import Any
@@ -30,7 +30,8 @@ class BrokerTimeSettings:
     schedule: tuple[BrokerTimeWindow, ...] = ()
     # True only when YAML states both timezone and source; the "UTC" default
     # is a placeholder and must never be reported as broker evidence.
-    documented: bool = False
+    # Excluded from equality so the time policy compares as before.
+    documented: bool = field(default=False, compare=False)
 
     @property
     def documented_timezone(self) -> str | None:

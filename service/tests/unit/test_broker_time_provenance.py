@@ -2,6 +2,7 @@
 import pytest
 
 from service.config import load_settings
+from service.config.time import BrokerTimeSettings
 
 
 def _broker_time(tmp_path, body):
@@ -26,3 +27,8 @@ def test_explicit_timezone_with_source_is_provenance(tmp_path):
         tmp_path, "broker_time: {timezone: UTC, source: 'raw tick vs UTC check'}\n"
     )
     assert broker_time.documented_timezone == "UTC"
+
+
+def test_provenance_flag_does_not_change_policy_equality():
+    documented = BrokerTimeSettings("UTC", "raw tick vs UTC check", documented=True)
+    assert documented == BrokerTimeSettings("UTC", "raw tick vs UTC check")
