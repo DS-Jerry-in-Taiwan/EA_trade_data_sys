@@ -244,6 +244,30 @@ class HistoryService:
             'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
         return identity
 
+    def _session_identity(self):
+        getter = getattr(self.mt5_client, 'session_status', None)
+        if callable(getter):
+            try:
+                status = getter(refresh=False)
+            except TypeError:
+                status = getter()
+            identity = session_identity(status)
+            return self._with_mapping_evidence(identity)
+        guard = getattr(self.mt5_client, 'session_guard', None)
+        status = guard.status() if callable(getattr(guard, 'status', None)) else None
+        return self._with_mapping_evidence(session_identity(status))
+
+    def _with_mapping_evidence(self, identity):
+        if (identity is None or getattr(self.mt5_client, '_symbol_routing', None) is None
+                or self._history_call_running()):
+            return identity
+        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
+        if snapshot is None:
+            return identity
+        identity.update({key: getattr(snapshot, key) for key in (
+            'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
+        return identity
+
     def _history_call_running(self):
         return self._inflight_future is not None and not self._inflight_future.done()
 

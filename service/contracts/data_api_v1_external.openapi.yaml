@@ -1,0 +1,144 @@
+openapi: 3.0.3
+info:
+  title: TradeSystem Data API
+  version: 4.1.0
+  description: |
+    Sanitized external contract for controlled read-only consumers.
+    This contract exposes no account identifiers, credentials, private paths,
+    broker login values, or execution mutation operations.
+servers:
+  - url: https://{data_origin}
+    variables:
+      data_origin:
+        default: approved-data-origin
+        description: Injected by the deployment environment. Never commit a real host.
+security:
+  - ReadonlyGatewayAuth: []
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      security: []
+      responses:
+        '200': {description: Data path ready or degraded with a valid response body}
+        '503': {description: Data path not ready}
+  /api/v1/symbols:
+    get:
+      operationId: listSymbols
+      security: []
+      responses:
+        '200': {description: Configured logical symbols and sanitized metadata}
+        '503': {description: Session not ready}
+  /api/v1/ticks/{symbol}:
+    get:
+      operationId: getLatestTick
+      security: []
+      parameters: [{ $ref: '#/components/parameters/Symbol' }]
+      responses:
+        '200': {description: Latest tick}
+        '404': {description: Symbol or tick unavailable}
+        '503': {description: Tick is stale or session is not ready}
+  /api/v1/rates/status:
+    get:
+      operationId: getRatesStatus
+      security: []
+      responses:
+        '200': {description: Versioned history publication and coverage metadata}
+        '503': {description: History publication is not ready}
+  /api/v1/rates/{symbol}:
+    get:
+      operationId: getRates
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/Symbol'}
+        - {$ref: '#/components/parameters/Timeframe'}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 5000}}
+        - {name: days, in: query, schema: {type: integer, minimum: 0, maximum: 36500, default: 0}}
+      responses:
+        '200': {description: Published OHLCV array}
+        '404': {description: Published cache is unavailable}
+        '503': {description: History publication is not ready}
+  /api/v1/rates/{symbol}/query:
+    get:
+      operationId: queryRates
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/Symbol'}
+        - {$ref: '#/components/parameters/Timeframe'}
+        - {name: start_time, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: end_time, in: query, required: true, schema: {type: string, format: date-time}}
+      responses:
+        '200': {description: Published OHLCV range with source history_storage}
+        '400': {description: Invalid ISO-8601 range, timeframe, or ordering}
+        '404': {description: No published bars in requested range and available_range is returned}
+        '503': {description: History publication is not ready}
+  /api/v1/account:
+    get:
+      operationId: getAccount
+      responses:
+        '200': {description: Sanitized read-only account information}
+        '401': {description: Missing or invalid read-only credential}
+        '503': {description: Session not ready}
+  /api/v1/positions:
+    get:
+      operationId: getPositions
+      responses:
+        '200': {description: Read-only positions with sanitized session provenance}
+        '401': {description: Missing or invalid read-only credential}
+        '503': {description: Session not ready}
+  /api/v1/history/orders:
+    get:
+      operationId: getHistoryOrders
+      parameters:
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: days, in: query, schema: {type: integer, minimum: 1, maximum: 90}}
+      responses:
+        '200': {description: Read-only historical orders. Empty list is valid.}
+        '400': {description: Invalid or incomplete range}
+        '401': {description: Missing or invalid read-only credential}
+        '503': {description: Session not ready}
+  /api/v1/history/deals:
+    get:
+      operationId: getHistoryDeals
+      parameters:
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: days, in: query, schema: {type: integer, minimum: 1, maximum: 90}}
+        - {name: summary, in: query, schema: {type: boolean, default: false}}
+      responses:
+        '200': {description: Read-only historical deals. Empty list is valid.}
+        '400': {description: Invalid or incomplete range}
+        '401': {description: Missing or invalid read-only credential}
+        '502': {description: Public deal mapping failed}
+        '503': {description: Session not ready}
+  /api/v1/openapi.yaml:
+    get:
+      operationId: getOpenApi
+      security: []
+      responses:
+        '200': {description: This contract or the deployed compatible contract}
+components:
+  securitySchemes:
+    ReadonlyGatewayAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Injected by an approved gateway. Never place a key in source, issue, or logs.
+  parameters:
+    Symbol:
+      name: symbol
+      in: path
+      required: true
+      schema: {type: string, enum: [XAUUSDm, EURUSDm, GBPUSDm, BTC]}
+    Timeframe:
+      name: timeframe
+      in: query
+      schema: {type: string, enum: [M5, M15, H1, D1], default: M5}
+x-readonly-rules:
+  - All operations are GET-only. No order, cancel, close, grant, or gate operation is part of this contract.
+  - Use UTC ISO-8601 timestamps and treat ranges as [start_time,end_time) in the consumer.
+  - 404 with available_range means the route exists but the requested published cache has no rows.
+  - 503 is retryable only after checking health and rates/status. Never infer that a mutation was not accepted from a timeout.
+  - Consumers must compare provider/config revision/mapping digest/session provenance when supplied by the deployment and reject mixed snapshots.
+  - Consumers must not publish raw account IDs, order/deal/position IDs, credential material, internal hostnames, private filesystem paths, or raw fingerprints.
