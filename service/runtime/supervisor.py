@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -43,6 +44,17 @@ SERVICE_ENTRYPOINTS = (
 )
 
 CHILD_ENTRYPOINTS = (SESSION_OWNER_ENTRYPOINT, *SERVICE_ENTRYPOINTS)
+
+
+def _socket_accepts(path: str) -> bool:
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(0.2)
+        return probe.connect_ex(path) == 0
+    except OSError:
+        return False
+    finally:
+        probe.close()
 
 
 def rotate_log(path: Path) -> bool:
@@ -110,14 +122,17 @@ class Supervisor:
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError("session-owner exited before binding its socket")
-            if Path(socket_path).exists():
+            # A socket file left by a killed owner exists before the new
+            # owner binds. Only an accepted connection proves the bind.
+            if _socket_accepts(socket_path):
                 return
             time.sleep(0.05)
         raise RuntimeError("session-owner did not bind its socket before startup deadline")
 
     def shutdown(self) -> None:
         running = [child for child in self.children if child.process.poll() is None]
-        # Readers stop before the owner. The owner is last to receive TERM.
+        # TERM goes to the readers first and to the owner last, in one pass.
+        # The owner does not wait for the readers to exit.
         deadline = time.monotonic() + self.shutdown_timeout
         for child in reversed(running):
             try:

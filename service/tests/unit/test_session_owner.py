@@ -163,3 +163,22 @@ def test_slow_call_times_out_and_next_call_is_bounded():
     assert second["error"]["code"] == "busy"
     release.set()
     owner.stop()
+
+
+def test_status_keeps_worker_evidence_components(tmp_path):
+    from datetime import datetime, timezone
+    from service.infrastructure.mt5.evidence import EvidenceState, EvidenceStore
+
+    store = EvidenceStore(tmp_path / "mt5-evidence.json")
+    store.update_component("tick", EvidenceState(
+        state="ready", reason=None, observed_at=datetime.now(timezone.utc), details={},
+    ))
+    owner = SessionOwner(
+        FakeClient(), socket_path=str(tmp_path / "owner.sock"), evidence_store=store,
+    )
+
+    assert request(owner, {"op": "status"})["ok"] is True
+
+    evidence = store.load()
+    assert evidence.components["transport"].state == "ready"
+    assert evidence.components["tick"].state == "ready"

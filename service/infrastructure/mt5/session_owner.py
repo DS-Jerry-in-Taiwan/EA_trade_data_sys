@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import date, datetime
 from decimal import Decimal
 
-from .evidence import EvidenceState, EvidenceStore, SessionEvidence
+from .evidence import EvidenceState
 
 
 PROTOCOL_VERSION = 1
@@ -347,24 +347,24 @@ class SessionOwner:
             state = "ready" if ready else "unavailable"
             reason = None if ready else status.get("error") or status.get("state")
             now = datetime.now().astimezone()
-            components = {
+            catalog_ready = ready and self._resolver_initialized
+            # The owner writes only the components it observes. Tick, history,
+            # calendar and gateway belong to their workers: a full replace here
+            # would erase their state on every status request.
+            owned = {
                 "transport": EvidenceState(state=state, reason=reason, observed_at=now, details={}),
                 "account_session": EvidenceState(state=state, reason=reason, observed_at=now, details={}),
                 "symbol_catalog": EvidenceState(
-                    state="ready" if ready and self._resolver_initialized else "unknown",
-                    reason=None if ready and self._resolver_initialized else "catalog_pending",
+                    state="ready" if catalog_ready else "unknown",
+                    reason=None if catalog_ready else "catalog_pending",
                     observed_at=now, details={}),
             }
-            for name in ("tick", "history", "calendar", "gateway"):
-                components[name] = EvidenceState(state="unknown", reason="not_published", observed_at=now, details={})
-            evidence = SessionEvidence(
-                generation=max(1, int(status.get("generation") or 1)),
-                observed_at=now,
-                components=components,
-                config_revision=self.config_revision,
-                provenance={"publisher": "session-owner"},
-            )
-            self.evidence_store.publish(evidence)
+            generation = max(1, int(status.get("generation") or 1))
+            for name, component in owned.items():
+                self.evidence_store.update_component(
+                    name, component, generation=generation,
+                    config_revision=self.config_revision,
+                )
         except Exception:
             # Evidence publication must never expose transport details or stop
             # the owner. The socket response remains the primary contract.

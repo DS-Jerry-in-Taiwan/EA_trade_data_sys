@@ -144,3 +144,26 @@ def test_rates_status_top_level_ready_fails_closed_for_unqualified_metadata(fiel
     availability = body["cache_availability"]["XAUUSDm:M5"]
     assert availability["available"] is True
     assert availability["gaps_verified"] is (field != "gaps")
+
+
+def test_rates_status_top_level_keys_are_declared_in_openapi():
+    """HistoryStatus has additionalProperties: false; every key must be listed."""
+    from pathlib import Path
+    import yaml
+
+    spec = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "openapi.yaml").read_text(encoding="utf-8")
+    )
+    declared = set(spec["components"]["schemas"]["HistoryStatus"]["properties"])
+    item = {
+        "state": "ready", "logical_symbol": "XAUUSDm",
+        "source_symbol": "XAUUSD.sim", "timeframe": "M5",
+        "bars": 500, "minimum_bars": 100,
+        "source_exhausted": False, "session_generation": 3,
+        "session_state": "open", "provenance_id": "proc-1",
+        "calendar_revision": "cal-2", "effective_from": None,
+        "effective_until": None, "gaps": [],
+    }
+    with _app_with_readiness({"XAUUSDm:M5": item}).test_client() as client:
+        body = client.get("/api/v1/rates/status").get_json()
+    assert set(body) - declared == set()
