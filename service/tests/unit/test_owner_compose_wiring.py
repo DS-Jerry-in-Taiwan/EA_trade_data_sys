@@ -3,10 +3,10 @@ from pathlib import Path
 import yaml
 
 
-COMPOSE_FILES = (
-    Path("runtime/releases/exness-59c4c1d/app/mt5docker/compose.yaml"),
-    Path("runtime/releases/exness-59c4c1d/site/compose.exness.yaml"),
-)
+# Resolve from this file so the test does not depend on the working directory
+# or on a host-specific release directory.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+COMPOSE_FILES = (REPO_ROOT / "mt5docker" / "compose.yaml",)
 
 
 def test_data_and_execution_share_owner_socket_volume():
