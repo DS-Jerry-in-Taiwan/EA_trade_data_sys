@@ -54,7 +54,9 @@ def test_gateway_has_one_mt5_client_construction_at_composition_root():
         node for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == 'MT5Client'
+        # The composition root builds its client through the factory, which
+        # returns the shared-owner client when MT5_OWNER_SOCKET is set.
+        and node.func.id in {'MT5Client', 'build_mt5_client'}
     ]
 
     assert len(constructions) == 1
