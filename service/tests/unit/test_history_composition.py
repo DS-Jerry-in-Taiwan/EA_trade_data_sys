@@ -3,9 +3,10 @@
 from types import SimpleNamespace
 
 from service.entrypoints import history_worker
-from service.infrastructure.mt5.calendar import UnknownCalendar
+from service.infrastructure.mt5.calendar import UnconfiguredCalendar, UnknownCalendar
 from service.infrastructure.mt5.calendar_composer import CalendarEvidenceComposer
 from service.infrastructure.mt5.mt5_session_calendar import MT5SessionCalendarAdapter
+from service.infrastructure.mt5.quote_session_calendar import QuoteScheduleSessionProvider
 
 
 def _settings(calendar=None):
@@ -30,6 +31,10 @@ def test_history_composition_always_injects_fail_closed_calendar(monkeypatch):
     assert isinstance(service.calendar_adapter, CalendarEvidenceComposer)
     assert isinstance(service.calendar_adapter.mt5_sessions, MT5SessionCalendarAdapter)
     assert isinstance(service.calendar_adapter.broker_calendar, UnknownCalendar)
+    # Issue 176: the MT5 source reads exported quote sessions, and a disabled
+    # broker calendar is "unconfigured" rather than a failed source.
+    assert isinstance(service.calendar_adapter.mt5_sessions.session_provider, QuoteScheduleSessionProvider)
+    assert isinstance(service.calendar_adapter.broker_calendar, UnconfiguredCalendar)
 
 
 def test_history_composition_preserves_injected_evidence_sources(monkeypatch):

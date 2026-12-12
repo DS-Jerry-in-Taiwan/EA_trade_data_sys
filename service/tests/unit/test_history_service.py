@@ -218,6 +218,63 @@ def test_many_unknown_calendar_gaps_skip_mt5_range_verification(tmp_path):
     assert all(gap['classification'] == 'unknown' for gap in status['gaps'])
 
 
+
+def test_quote_schedule_marks_daily_break_as_expected_session_break(tmp_path):
+    """Issue 176: composer + quote session provider publish a verified break."""
+    from service.infrastructure.mt5.calendar import UnconfiguredCalendar
+    from service.infrastructure.mt5.calendar_composer import CalendarEvidenceComposer
+    from service.infrastructure.mt5.mt5_session_calendar import MT5SessionCalendarAdapter
+    from service.infrastructure.mt5.quote_session_calendar import (
+        QuoteScheduleSessionProvider, QuoteScheduleWindowStore,
+    )
+
+    rows = [_bar('2026-12-08T19:00:00Z'), _bar('2026-12-08T20:00:00Z'),
+            _bar('2026-12-08T21:00:00Z'), _bar('2026-12-08T23:00:00Z')]
+    sessions = [{'weekday': 1, 'start': 0, 'end': 79080},
+                {'weekday': 1, 'start': 82800, 'end': 86400}]
+    schedule = {'state': 'known', 'server': 'Demo', 'timezone': 'UTC',
+                'sessions': sessions, 'revision': 'rev-1'}
+
+    class NoRangeMT5(FakeMT5):
+        def copy_rates_range(self, *args, **kwargs):
+            raise AssertionError('a scheduled break must not need range verification')
+
+    clock = {'now': datetime(2026, 12, 8, 18, tzinfo=timezone.utc)}
+    provider = QuoteScheduleSessionProvider(
+        lambda symbol: schedule, QuoteScheduleWindowStore(tmp_path / 'windows.json'),
+        clock=lambda: clock['now'], fetch_ttl_seconds=0,
+    )
+    # First observation before the gap opens the validity window.
+    provider('BTC', datetime(2026, 12, 8, 16, tzinfo=timezone.utc),
+             datetime(2026, 12, 8, 17, tzinfo=timezone.utc), 'H1')
+    clock['now'] = datetime(2026, 12, 8, 20, 30, tzinfo=timezone.utc)
+    provider('BTC', datetime(2026, 12, 8, 16, tzinfo=timezone.utc),
+             datetime(2026, 12, 8, 17, tzinfo=timezone.utc), 'H1')
+    clock['now'] = datetime(2026, 12, 8, 23, 0, tzinfo=timezone.utc)
+    provider('BTC', datetime(2026, 12, 8, 16, tzinfo=timezone.utc),
+             datetime(2026, 12, 8, 17, tzinfo=timezone.utc), 'H1')
+    # Observations stay within max_silence (3 h), so one segment covers the gap.
+    clock['now'] = datetime(2026, 12, 9, 0, 30, tzinfo=timezone.utc)
+
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['H1'], minimum_bars={'H1': 2})
+    client = FakeMT5Client(rows)
+    client.mt5 = NoRangeMT5(rows)
+    worker = HistoryService(
+        config_path=config, mt5_client=client,
+        calendar_adapter=CalendarEvidenceComposer(
+            MT5SessionCalendarAdapter(session_provider=provider), UnconfiguredCalendar()),
+    )
+
+    worker.fetch_incremental(now=datetime(2026, 12, 9, 0, 30, tzinfo=timezone.utc))
+
+    status = worker.get_sync_status()['BTC:H1']
+    assert status['state'] == 'ready'
+    assert [gap['classification'] for gap in status['gaps']] == ['expected_session_break']
+    assert status['gaps'][0]['start'] == '2026-12-08T21:00:00Z'
+    assert status['calendar_revision'] == 'rev-1+none'
+
+
 @pytest.mark.parametrize('change', ['session', 'timeout', 'invalid', 'expired'])
 def test_gap_verification_guard_and_memo_expiry(tmp_path, change):
     rows = [_bar('2026-09-08T10:00:00Z'), _bar('2026-09-08T11:00:00Z')]
