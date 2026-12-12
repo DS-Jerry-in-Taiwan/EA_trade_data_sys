@@ -209,7 +209,8 @@ def test_many_unknown_calendar_gaps_skip_mt5_range_verification(tmp_path):
         config_path=config, mt5_client=client, calendar_adapter=UnknownCalendar(),
     )
 
-    worker.fetch_incremental(now=datetime(2026, 9, 8, 12, tzinfo=timezone.utc))
+    # All ten hourly bars (10:00-19:00) must be closed M15 bars at ``now``.
+    worker.fetch_incremental(now=datetime(2026, 9, 8, 20, tzinfo=timezone.utc))
 
     status = worker.get_sync_status()['BTC:M15']
     assert status['state'] == 'ready'

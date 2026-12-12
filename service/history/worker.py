@@ -13,11 +13,7 @@ from service.config import Settings, load_settings
 from service.history.repository import history_storage_id
 from service.infrastructure.mt5.client_factory import build_mt5_client
 from service.infrastructure.mt5.session import AccountSessionTransition, session_identity
-from service.infrastructure.mt5.calendar import (
-    CalendarObservation,
-    UnknownCalendar,
-    normalize_utc,
-)
+from service.infrastructure.mt5.calendar import CalendarObservation, normalize_utc
 from service.infrastructure.status.component_status import (
     atomic_write_status,
 )
@@ -244,30 +240,6 @@ class HistoryService:
             'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
         return identity
 
-    def _session_identity(self):
-        getter = getattr(self.mt5_client, 'session_status', None)
-        if callable(getter):
-            try:
-                status = getter(refresh=False)
-            except TypeError:
-                status = getter()
-            identity = session_identity(status)
-            return self._with_mapping_evidence(identity)
-        guard = getattr(self.mt5_client, 'session_guard', None)
-        status = guard.status() if callable(getattr(guard, 'status', None)) else None
-        return self._with_mapping_evidence(session_identity(status))
-
-    def _with_mapping_evidence(self, identity):
-        if (identity is None or getattr(self.mt5_client, '_symbol_routing', None) is None
-                or self._history_call_running()):
-            return identity
-        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
-        if snapshot is None:
-            return identity
-        identity.update({key: getattr(snapshot, key) for key in (
-            'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
-        return identity
-
     def _history_call_running(self):
         return self._inflight_future is not None and not self._inflight_future.done()
 
@@ -398,46 +370,50 @@ class HistoryService:
                 continue
             if signature in remembered:
                 continue
-            left_time = left['time'].to_pydatetime()
-            right_time = right['time'].to_pydatetime()
-            try:
-                adapter = self.calendar_adapter or UnknownCalendar()
-                classify = getattr(adapter, 'classify_gap', None)
-                if classify is None:
-                    classify = getattr(adapter, 'classify', None)
-                if classify is None:
-                    raise ValueError('calendar adapter does not implement classify_gap')
-                observation = classify(symbol, left_time, right_time, timeframe)
-                if isinstance(observation, dict):
-                    observation = CalendarObservation(**observation)
-                if not isinstance(observation, CalendarObservation):
-                    raise ValueError('calendar adapter returned invalid observation')
-                if not observation.covers(left_time, right_time):
-                    raise ValueError('calendar observation does not cover history gap')
-            except Exception as exc:
-                raise ValueError(f'calendar gap classification failed: {exc}') from exc
-            evidence = {
-                'start': left_time.isoformat().replace('+00:00', 'Z'),
-                'end': right_time.isoformat().replace('+00:00', 'Z'),
-                'state': observation.state,
-                'reason': observation.reason,
-                'source': observation.source,
-                'revision': observation.revision,
-                'effective_from': observation.effective_from.isoformat().replace('+00:00', 'Z'),
-                'effective_until': observation.effective_until.isoformat().replace('+00:00', 'Z'),
-            }
-            remembered_metadata[signature] = evidence
-            gap_metadata.append(evidence)
-            if observation.state == 'unknown':
-                # The bars remain usable as returned by MT5. Without a
-                # calendar answer, range verification cannot prove a closure
-                # and must not prevent publication or consume the per-cycle
-                # MT5 verification budget.
-                continue
-            if observation.state == 'closed':
-                remembered.add(signature)
-                self._verified_gaps[key] = (identity, remembered, verified_at)
-                continue
+            # No calendar seam (direct construction, tests): fall through to
+            # bounded MT5 range verification as before. A configured seam that
+            # answers ``unknown`` keeps the observed bars and records the gap.
+            if self.calendar_adapter is not None:
+                left_time = left['time'].to_pydatetime()
+                right_time = right['time'].to_pydatetime()
+                try:
+                    adapter = self.calendar_adapter
+                    classify = getattr(adapter, 'classify_gap', None)
+                    if classify is None:
+                        classify = getattr(adapter, 'classify', None)
+                    if classify is None:
+                        raise ValueError('calendar adapter does not implement classify_gap')
+                    observation = classify(symbol, left_time, right_time, timeframe)
+                    if isinstance(observation, dict):
+                        observation = CalendarObservation(**observation)
+                    if not isinstance(observation, CalendarObservation):
+                        raise ValueError('calendar adapter returned invalid observation')
+                    if not observation.covers(left_time, right_time):
+                        raise ValueError('calendar observation does not cover history gap')
+                except Exception as exc:
+                    raise ValueError(f'calendar gap classification failed: {exc}') from exc
+                evidence = {
+                    'start': left_time.isoformat().replace('+00:00', 'Z'),
+                    'end': right_time.isoformat().replace('+00:00', 'Z'),
+                    'state': observation.state,
+                    'reason': observation.reason,
+                    'source': observation.source,
+                    'revision': observation.revision,
+                    'effective_from': observation.effective_from.isoformat().replace('+00:00', 'Z'),
+                    'effective_until': observation.effective_until.isoformat().replace('+00:00', 'Z'),
+                }
+                remembered_metadata[signature] = evidence
+                gap_metadata.append(evidence)
+                if observation.state == 'unknown':
+                    # The bars remain usable as returned by MT5. Without a
+                    # calendar answer, range verification cannot prove a closure
+                    # and must not prevent publication or consume the per-cycle
+                    # MT5 verification budget.
+                    continue
+                if observation.state == 'closed':
+                    remembered.add(signature)
+                    self._verified_gaps[key] = (identity, remembered, verified_at)
+                    continue
             if calls >= 8 or time.monotonic() >= deadline:
                 raise ValueError('history gap verification budget exhausted')
             if right['time'] - left['time'] > duration * self._retention_count(timeframe) * 32:
