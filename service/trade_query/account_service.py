@@ -1,7 +1,7 @@
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 from service.config import Settings, load_settings
-from service.infrastructure.mt5.client import MT5Client
+from service.infrastructure.mt5.client_factory import build_mt5_client
 from service.infrastructure.mt5.session import AccountSessionTransition
 from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
 from service.trade_query.contracts import TradeQueryError
@@ -50,7 +50,7 @@ class AccountService:
         self.cfg = self.settings.as_dict()
         self.mt5_client = (
             mt5_client if mt5_client is not None
-            else MT5Client(symbol_aliases=self.settings.symbol_aliases, settings=self.settings)
+            else build_mt5_client(settings=self.settings, symbol_aliases=self.settings.symbol_aliases)
         )
 
     def get_balance(self):
@@ -102,7 +102,16 @@ class AccountService:
                 positions = module.positions_get()
             result = []
             for p in positions or ():
+                origin = {}
+                if self.settings.symbol_routing is not None:
+                    native = getattr(p, 'symbol', None)
+                    snapshot = self.mt5_client.mapping_snapshot
+                    if not native or snapshot is None or not snapshot.ready:
+                        raise TradeQueryError('mt5_unavailable', 'Position origin is unavailable', 503)
+                    origin = {'broker_symbol': native,
+                              'session_fingerprint': snapshot.session_fingerprint}
                 result.append({
+                    **origin,
                     'ticket': getattr(p, 'ticket', None),
                     'symbol': self._public_symbol(getattr(p, 'symbol', symbol)),
                     'type': 'BUY' if getattr(p, 'type', 0) == 0 else 'SELL',

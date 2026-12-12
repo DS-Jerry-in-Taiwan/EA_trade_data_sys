@@ -1,26 +1,7 @@
 import threading
-import sys
 import time
-import types
 
 import pytest
-
-# Keep these unit tests independent of the container-only pymt5linux package.
-connection_manager = types.ModuleType('core.connection_manager')
-connection_manager.MT5Connector = object
-
-
-def close_mt5_connection(mt5):
-    if mt5 is not None and not getattr(mt5, '_closed', False):
-        mt5._closed = True
-        mt5.shutdown()
-        transport = getattr(mt5, '_MetaTrader5__conn', None)
-        if transport is not None:
-            transport.close()
-
-
-connection_manager.close_mt5_connection = close_mt5_connection
-sys.modules.setdefault('core.connection_manager', connection_manager)
 
 from service.infrastructure.mt5.client import MT5Client
 
@@ -514,3 +495,137 @@ def test_disconnected_client_does_not_expose_cached_symbol_mapping():
         client.logical_symbol('BTCUSDm')
     assert client.ensure_connected()
     assert client.resolve('BTC') == 'BTCUSD.sim'
+
+
+@pytest.mark.parametrize('failure', ['missing_alias', 'missing_catalog', 'incomplete_provider'])
+def test_tick_mapping_failure_preserves_worker_and_peer_sessions(tmp_path, failure):
+    from types import SimpleNamespace
+    from service.config.models import Settings
+    from service.realtime.worker import TickService
+
+    account = SimpleNamespace(login=123, server='Synthetic Demo', trade_mode=0)
+    terminal = SimpleNamespace(
+        account=account,
+        catalog=None if failure == 'missing_catalog' else ['XAUUSDm'],
+        tick_requests=[],
+    )
+
+    class AttachedMT5(RealisticPymt5linuxMT5):
+        def account_info(self):
+            return terminal.account
+
+        def symbols_get(self):
+            if terminal.catalog is None:
+                return None
+            return [SimpleNamespace(name=symbol) for symbol in terminal.catalog]
+
+        def symbol_info_tick(self, name):
+            terminal.tick_requests.append(name)
+            return SimpleNamespace(bid=100, ask=101, last=100, volume=1)
+
+        def shutdown(self):
+            super().shutdown()
+            terminal.account = None
+
+    worker_mt5, peer_mt5 = AttachedMT5(), AttachedMT5()
+    peer = MT5Client(ConnectorFactory([peer_mt5]))
+    assert peer.ensure_connected()
+    config = {
+        "tick_service": {"symbols": ["XAUUSDm"], "output_dir": str(tmp_path)},
+        "history_service": {"symbols": [{"name": "BTC", "timeframes": ["M5"]}]},
+        "symbol_aliases": {"XAUUSDm": "XAU_USD"},
+    }
+    if failure == 'incomplete_provider':
+        config["symbol_routing"] = {
+            "provider": "synthetic",
+            "config_revision": "v1",
+            "session_fingerprint": peer.session_status()["fingerprint"]["id"],
+            "providers": {"synthetic": {"XAUUSDm": "XAUUSDm", "BTC": "BTC_USD"}},
+        }
+    settings = Settings.from_mapping(config, environ={})
+    worker = MT5Client(
+        lambda **_: FakeConnector(worker_mt5),
+        symbol_aliases=settings.symbol_aliases,
+        settings=settings,
+    )
+    service = TickService(settings=settings, mt5_client=worker)
+    assert worker.ensure_connected()
+    before = worker.session_status(), peer.session_status()
+
+    assert service.fetch_ticks() == ({}, False)
+
+    assert terminal.tick_requests == []
+    assert worker_mt5.shutdown_calls == 0
+    assert worker_mt5.transport.close_calls == 0
+    assert peer.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    assert (worker.session_status(), peer.session_status()) == before
+
+    terminal.catalog = ['XAUUSDm', 'BTC_USD', 'XAU_USD']
+    ticks, healthy = service.fetch_ticks()
+
+    assert healthy is True
+    assert list(ticks) == ['XAUUSDm']
+    expected_alias = 'XAUUSDm' if failure == 'incomplete_provider' else 'XAU_USD'
+    assert terminal.tick_requests == [expected_alias]
+    assert worker_mt5.shutdown_calls == 0
+    assert worker_mt5.transport.close_calls == 0
+    assert (worker.session_status(), peer.session_status()) == before
+
+
+def test_client_reconnects_after_account_info_transport_failure():
+    from types import SimpleNamespace
+
+    account = SimpleNamespace(login=123, server='Synthetic Demo', trade_mode=0)
+
+    class InterruptibleMT5(SessionMT5):
+        broken = False
+
+        def account_info(self):
+            if self.broken:
+                raise EOFError('broken RPC stream')
+            return super().account_info()
+
+    first, second = InterruptibleMT5(account), SessionMT5(account)
+    client = MT5Client(ConnectorFactory([first, second]))
+    assert client.ensure_connected()
+
+    first.info = None
+    assert not client.ensure_connected()
+    assert first.transport.close_calls == 0
+    first.info = account
+    assert client.ensure_connected()
+
+    first.broken = True
+    assert not client.ensure_connected()
+    assert first.transport.close_calls == 1
+    assert client.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    client.shutdown()
+
+
+def test_reconnect_keeps_transport_when_catalog_is_unavailable():
+    from types import SimpleNamespace
+    from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
+
+    account = SimpleNamespace(login=123, server='Synthetic Demo', trade_mode=0)
+    first, second = SessionMT5(account), SessionMT5(account)
+    first.symbols_get = lambda: [SimpleNamespace(name='XAUUSDm')]
+    second.symbols_get = lambda: None
+    factory = ConnectorFactory([first, second])
+    client = MT5Client(factory)
+    assert client.ensure_connected()
+    client.init_resolver(['XAUUSDm'])
+    client.reset()
+
+    assert client.ensure_connected()
+    assert client.mapping_snapshot is None
+    with pytest.raises(SymbolResolutionError):
+        client.call(lambda mt5: client.resolve('XAUUSDm'))
+    assert client.call(lambda mt5: mt5.account_info().server) == 'Synthetic Demo'
+    assert second.transport.close_calls == 0
+
+    second.symbols_get = lambda: [SimpleNamespace(name='XAUUSDm')]
+    client.init_resolver(['XAUUSDm'])
+    assert client.call(lambda mt5: client.resolve('XAUUSDm')) == 'XAUUSDm'
+    assert len(factory.created) == 2
+    client.shutdown()
+    assert second.transport.close_calls == 1

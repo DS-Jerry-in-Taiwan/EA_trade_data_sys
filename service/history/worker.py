@@ -11,12 +11,17 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 from service.config import Settings, load_settings
 from service.history.repository import history_storage_id
-from service.infrastructure.mt5.client import MT5Client
-from service.infrastructure.mt5.session import AccountSessionTransition
-from service.infrastructure.mt5.calendar import CalendarObservation, normalize_utc
+from service.infrastructure.mt5.client_factory import build_mt5_client
+from service.infrastructure.mt5.session import AccountSessionTransition, session_identity
+from service.infrastructure.mt5.calendar import (
+    CalendarObservation,
+    UnknownCalendar,
+    normalize_utc,
+)
 from service.infrastructure.status.component_status import (
     atomic_write_status,
 )
+from service.infrastructure.mt5.evidence import EvidenceState, EvidenceStore
 
 class HistoryService:
     SUPPORTED_TIMEFRAMES = {
@@ -43,6 +48,13 @@ class HistoryService:
         self.interval = cfg.update_interval_seconds
         self.data_path = cfg.data_path
         self.status_path = cfg.status_path
+        self.evidence_store = EvidenceStore(
+            os.environ.get("MT5_EVIDENCE_PATH", "/run/trade-data/mt5-evidence.json")
+        )
+        self.config_revision = (
+            settings.symbol_routing.config_revision
+            if settings.symbol_routing is not None else None
+        )
         configured_minimums = cfg.minimum_bars
         self.minimum_bars = {
             timeframe: int(configured_minimums.get(timeframe, minimum))
@@ -74,7 +86,7 @@ class HistoryService:
             raise ValueError('minimum_bars values must be positive')
         self.mt5_client = (
             mt5_client if mt5_client is not None
-            else MT5Client(symbol_aliases=settings.symbol_aliases, settings=settings)
+            else build_mt5_client(settings=settings, symbol_aliases=settings.symbol_aliases)
         )
         self.calendar_adapter = calendar_adapter
         self._resolver_initialized = False
@@ -135,7 +147,16 @@ class HistoryService:
             'updated_at': datetime.now(timezone.utc).isoformat(),
             'provenance_id': self.provenance_id,
         }
+        current_identity = None if self._history_call_running() else self._session_identity()
+        if current_identity is not None:
+            status['session_fingerprint'] = current_identity['session_fingerprint']
         status.update(details)
+        routing = getattr(self.mt5_client, '_symbol_routing', None)
+        snapshot = (getattr(self.mt5_client, 'mapping_snapshot', None)
+                    if routing is not None and not self._history_call_running() else None)
+        if snapshot is not None:
+            status.update({key: getattr(snapshot, key) for key in (
+                'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
         self.sync_status[(symbol, timeframe)] = status
         return status
 
@@ -146,8 +167,19 @@ class HistoryService:
     def _publish_status(self, state, **details):
         heartbeat_at = datetime.now(timezone.utc).isoformat()
         sync = self.get_sync_status()
+        current_identity = None if self._history_call_running() else self._session_identity()
+        if current_identity is not None:
+            details.setdefault('session_fingerprint', current_identity['session_fingerprint'])
+            details.setdefault('session_generation', current_identity['session_generation'])
+        routing = getattr(self.mt5_client, '_symbol_routing', None)
+        snapshot = (getattr(self.mt5_client, 'mapping_snapshot', None)
+                    if routing is not None and not self._history_call_running() else None)
+        if routing is not None:
+            if snapshot is not None:
+                details.update({key: getattr(snapshot, key) for key in (
+                    'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
         try:
-            return atomic_write_status(
+            payload = atomic_write_status(
                 self.status_path, 'history_service', state,
                 # ``heartbeat`` is liveness only.  Consumers must use
                 # ``cache_readiness`` for a cache-level readiness decision.
@@ -157,10 +189,25 @@ class HistoryService:
                 storage_id=history_storage_id(self.data_path),
                 provenance_id=self.provenance_id,
                 publication_version=self.publication_version,
+                session_epoch=self.provenance_id,
                 last_successful_scan=self.last_successful_scan,
                 last_successful_publish=self.last_successful_publish,
                 **details,
             )
+            evidence_state = "ready" if state == "healthy" else (
+                "degraded" if state in {"starting", "syncing"} else "error"
+            )
+            try:
+                self.evidence_store.update_component(
+                    "history", EvidenceState(
+                        state=evidence_state, reason=details.get("detail"),
+                        observed_at=payload["updated_at"],
+                        details={"publication_version": self.publication_version},
+                    ), config_revision=self.config_revision,
+                )
+            except (OSError, ValueError):
+                pass
+            return payload
         except OSError as exc:
             # A full/read-only runtime directory degrades observability, not
             # the independent history persistence loop itself.
@@ -169,7 +216,33 @@ class HistoryService:
 
     def _session_generation(self):
         guard = getattr(self.mt5_client, 'session_guard', None)
-        return getattr(guard, 'generation', None)
+        if guard is not None:
+            return getattr(guard, 'generation', None)
+        return getattr(self.mt5_client, 'session_generation', None)
+
+    def _session_identity(self):
+        getter = getattr(self.mt5_client, 'session_status', None)
+        if callable(getter):
+            try:
+                status = getter(refresh=False)
+            except TypeError:
+                status = getter()
+            identity = session_identity(status)
+            return self._with_mapping_evidence(identity)
+        guard = getattr(self.mt5_client, 'session_guard', None)
+        status = guard.status() if callable(getattr(guard, 'status', None)) else None
+        return self._with_mapping_evidence(session_identity(status))
+
+    def _with_mapping_evidence(self, identity):
+        if (identity is None or getattr(self.mt5_client, '_symbol_routing', None) is None
+                or self._history_call_running()):
+            return identity
+        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
+        if snapshot is None:
+            return identity
+        identity.update({key: getattr(snapshot, key) for key in (
+            'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
+        return identity
 
     def _history_call_running(self):
         return self._inflight_future is not None and not self._inflight_future.done()
@@ -301,42 +374,46 @@ class HistoryService:
                 continue
             if signature in remembered:
                 continue
-            if self.calendar_adapter is not None:
-                left_time = left['time'].to_pydatetime()
-                right_time = right['time'].to_pydatetime()
-                try:
-                    classify = getattr(self.calendar_adapter, 'classify_gap', None)
-                    if classify is None:
-                        classify = getattr(self.calendar_adapter, 'classify', None)
-                    if classify is None:
-                        raise ValueError('calendar adapter does not implement classify_gap')
-                    observation = classify(symbol, left_time, right_time, timeframe)
-                    if isinstance(observation, dict):
-                        observation = CalendarObservation(**observation)
-                    if not isinstance(observation, CalendarObservation):
-                        raise ValueError('calendar adapter returned invalid observation')
-                    if not observation.covers(left_time, right_time):
-                        raise ValueError('calendar observation does not cover history gap')
-                except Exception as exc:
-                    raise ValueError(f'calendar gap classification failed: {exc}') from exc
-                evidence = {
-                    'start': left_time.isoformat().replace('+00:00', 'Z'),
-                    'end': right_time.isoformat().replace('+00:00', 'Z'),
-                    'state': observation.state,
-                    'reason': observation.reason,
-                    'source': observation.source,
-                    'revision': observation.revision,
-                    'effective_from': observation.effective_from.isoformat().replace('+00:00', 'Z'),
-                    'effective_until': observation.effective_until.isoformat().replace('+00:00', 'Z'),
-                }
-                remembered_metadata[signature] = evidence
-                gap_metadata.append(evidence)
-                if observation.state == 'unknown':
-                    raise ValueError('calendar gap state is unknown')
-                if observation.state == 'closed':
-                    remembered.add(signature)
-                    self._verified_gaps[key] = (identity, remembered, verified_at)
-                    continue
+            left_time = left['time'].to_pydatetime()
+            right_time = right['time'].to_pydatetime()
+            try:
+                adapter = self.calendar_adapter or UnknownCalendar()
+                classify = getattr(adapter, 'classify_gap', None)
+                if classify is None:
+                    classify = getattr(adapter, 'classify', None)
+                if classify is None:
+                    raise ValueError('calendar adapter does not implement classify_gap')
+                observation = classify(symbol, left_time, right_time, timeframe)
+                if isinstance(observation, dict):
+                    observation = CalendarObservation(**observation)
+                if not isinstance(observation, CalendarObservation):
+                    raise ValueError('calendar adapter returned invalid observation')
+                if not observation.covers(left_time, right_time):
+                    raise ValueError('calendar observation does not cover history gap')
+            except Exception as exc:
+                raise ValueError(f'calendar gap classification failed: {exc}') from exc
+            evidence = {
+                'start': left_time.isoformat().replace('+00:00', 'Z'),
+                'end': right_time.isoformat().replace('+00:00', 'Z'),
+                'state': observation.state,
+                'reason': observation.reason,
+                'source': observation.source,
+                'revision': observation.revision,
+                'effective_from': observation.effective_from.isoformat().replace('+00:00', 'Z'),
+                'effective_until': observation.effective_until.isoformat().replace('+00:00', 'Z'),
+            }
+            remembered_metadata[signature] = evidence
+            gap_metadata.append(evidence)
+            if observation.state == 'unknown':
+                # The bars remain usable as returned by MT5. Without a
+                # calendar answer, range verification cannot prove a closure
+                # and must not prevent publication or consume the per-cycle
+                # MT5 verification budget.
+                continue
+            if observation.state == 'closed':
+                remembered.add(signature)
+                self._verified_gaps[key] = (identity, remembered, verified_at)
+                continue
             if calls >= 8 or time.monotonic() >= deadline:
                 raise ValueError('history gap verification budget exhausted')
             if right['time'] - left['time'] > duration * self._retention_count(timeframe) * 32:
@@ -555,6 +632,25 @@ class HistoryService:
         if os.path.exists(manifest_path):
             os.unlink(manifest_path)
 
+    def _cache_matches_provider(self, filepath):
+        """Only reuse routed cache bytes published for this exact selection."""
+        snapshot = getattr(self.mt5_client, 'mapping_snapshot', None)
+        if snapshot is None:
+            return False
+        try:
+            with open(f'{self._ready_path(filepath)}.meta', encoding='utf-8') as source:
+                manifest = json.load(source)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            return False
+        expected = {
+            'provider': snapshot.provider,
+            'config_revision': snapshot.config_revision,
+            'mapping_digest': snapshot.mapping_digest,
+            'catalog_digest': snapshot.catalog_digest,
+            'session_fingerprint': snapshot.session_fingerprint,
+        }
+        return all(manifest.get(key) == value for key, value in expected.items())
+
     def _publish_cache(self, filepath, broker_symbol):
         cls = type(self)
         directory = os.path.dirname(filepath) or '.'
@@ -580,11 +676,23 @@ class HistoryService:
             manifest = {
                 'schema_version': 1,
                 'provenance_id': self.provenance_id,
+                'session_epoch': self.provenance_id,
                 'publication_version': self.publication_version + 1,
                 'source_symbol': broker_symbol,
                 'published_at': datetime.now(timezone.utc).isoformat(),
             }
+            identity = self._session_identity()
+            if identity is not None:
+                manifest.update(identity)
             manifest_path = f'{cls._ready_path(filepath)}.meta'
+            # Remove a prior manifest before publishing the new one.  If the
+            # second atomic replace fails, readers see an unqualified marker
+            # and fail closed instead of pairing new CSV bytes with old
+            # session provenance.
+            try:
+                os.unlink(manifest_path)
+            except FileNotFoundError:
+                pass
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
                                              prefix=f'.{os.path.basename(manifest_path)}.',
                                              suffix='.tmp', dir=directory, delete=False) as manifest_file:
@@ -681,6 +789,20 @@ class HistoryService:
                     fcntl.flock(writer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     old_df = pd.read_csv(filepath) if os.path.exists(filepath) else None
                     cached_source = None
+                    if old_df is not None and getattr(self.mt5_client, '_symbol_routing', None) is not None:
+                        if not self._cache_matches_provider(filepath):
+                            self._invalidate_cache(filepath)
+                            old_df = None
+                    elif old_df is not None:
+                        try:
+                            with open(f'{self._ready_path(filepath)}.meta', encoding='utf-8') as source:
+                                prior_manifest = json.load(source)
+                        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                            prior_manifest = {}
+                        if any(key in prior_manifest for key in (
+                                'provider', 'config_revision', 'mapping_digest')):
+                            self._invalidate_cache(filepath)
+                            old_df = None
                     if old_df is not None:
                         source_values = (
                             old_df['source_symbol']

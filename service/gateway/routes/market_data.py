@@ -12,7 +12,8 @@ from service.trade_query.contracts import TradeQueryError
 def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                      account_service, symbol_names, openapi_path,
                      history_status_reader=None, history_status_path=None,
-                     history_status_max_age=None):
+                     history_status_max_age=None, provider_selection=None,
+                     provider_evidence_reader=None):
     bp = Blueprint("market_data", __name__)
 
     @bp.get("/api/v1/rates/status")
@@ -26,12 +27,33 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
         readiness = payload.get("cache_readiness", payload.get("sync", {}))
         if not isinstance(readiness, dict):
             readiness = {}
+        if provider_selection is None and "provider" in payload:
+            return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
+                            "error": "provider_evidence_mismatch"}), 503
+        if provider_selection is not None and any(
+                payload.get(key) != provider_selection.get(key)
+                for key in ("provider", "config_revision", "session_fingerprint")):
+            return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
+                            "error": "provider_evidence_mismatch"}), 503
+        if provider_selection is not None and any(
+                not isinstance(payload.get(key), str) or not payload[key].strip()
+                for key in ("mapping_digest", "catalog_digest")):
+            return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
+                            "error": "provider_evidence_incomplete"}), 503
+        if provider_evidence_reader is not None:
+            expected = provider_evidence_reader()
+            if not isinstance(expected, dict) or any(payload.get(key) != expected.get(key)
+                    for key in ('provider', 'config_revision', 'mapping_digest',
+                                'catalog_digest', 'session_fingerprint')):
+                return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
+                                "error": "provider_evidence_mismatch"}), 503
 
         # Worker status entries are the source of truth for cache metadata.
         # Normalize legacy entries into the versioned HistorySessionMetadata
         # shape so clients never have to infer symbol or session identity.
         sessions = {}
         cache_readiness = {}
+        cache_availability = {}
         for key, item in readiness.items():
             if not isinstance(item, dict):
                 return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
@@ -52,8 +74,11 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
             # wire contract.  In particular, error records carry ``detail``.
             operational = {
                 "updated_at", "detail", "publication_version",
-                "last_successful_publish", "calendar_gaps",
+                "last_successful_publish", "calendar_gaps", "session_fingerprint",
+                "provider", "config_revision", "mapping_digest", "catalog_digest",
             }
+            if provider_selection is not None:
+                required |= {"provider", "config_revision", "mapping_digest", "catalog_digest"}
             if not required <= set(item) or bool(set(item) - required - operational) or not separator:
                 return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
                                 "error": "invalid_history_metadata"}), 503
@@ -62,6 +87,11 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
             if logical != logical_from_key or timeframe != timeframe_from_key:
                 return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
                                 "error": "invalid_history_metadata"}), 503
+            if provider_selection is not None and any(
+                    item.get(key) != payload.get(key)
+                    for key in ("provider", "config_revision", "mapping_digest", "catalog_digest")):
+                return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
+                                "error": "provider_evidence_mismatch"}), 503
             try:
                 bars = item["bars"]
                 minimum_bars = item["minimum_bars"]
@@ -95,6 +125,15 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                 "effective_until": item.get("effective_until"),
                 "gaps": item["gaps"],
             }
+            if item.get("session_fingerprint") is not None:
+                if (not isinstance(item["session_fingerprint"], str)
+                        or not item["session_fingerprint"].strip()):
+                    return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
+                                    "error": "invalid_history_metadata"}), 503
+                history["session_fingerprint"] = item["session_fingerprint"]
+            if provider_selection is not None:
+                history.update({key: item[key] for key in (
+                    "provider", "config_revision", "mapping_digest", "catalog_digest")})
             normalized_timeframe = history["timeframe"]
             session_state = "ready" if history["session_state"] == "open" and history["state"] == "ready" else "disconnected"
             envelope = {
@@ -113,6 +152,13 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                                 "error": "invalid_history_metadata"}), 503
             sessions[f"{logical}:{normalized_timeframe}"] = envelope
             cache_readiness[f"{logical}:{normalized_timeframe}"] = history
+            cache_availability[f"{logical}:{normalized_timeframe}"] = {
+                "available": history["state"] == "ready" and history["bars"] > 0,
+                "gaps_verified": all(
+                    gap["classification"] == "expected_session_break"
+                    for gap in history["gaps"]
+                ),
+            }
 
         # Aggregate readiness is deliberately stricter than the worker's
         # cache state.  A cache can contain enough bars while its broker
@@ -136,7 +182,7 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
             "updated_at": payload.get("updated_at"),
             "age_seconds": payload.get("age_seconds"),
         }
-        return jsonify({
+        result = {
             "schema_version": 1,
             "status": payload.get("state", "unknown"),
             "ready": bool(payload.get("fresh") and all_ready),
@@ -144,16 +190,32 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
             "history": sessions,
             "history_sessions": sessions,
             "cache_readiness": cache_readiness,
+            "cache_availability": cache_availability,
             "provenance_id": payload.get("provenance_id"),
             "publication_version": payload.get("publication_version", 0),
             "last_successful_scan": payload.get("last_successful_scan"),
             "last_successful_publish": payload.get("last_successful_publish"),
             "storage_id": payload.get("storage_id"),
-        })
+        }
+        if provider_selection is not None:
+            result.update({key: payload[key] for key in (
+                "provider", "config_revision", "mapping_digest", "catalog_digest",
+                "session_fingerprint")})
+        return jsonify(result)
 
     @bp.get("/api/v1/ticks/<symbol>")
     def get_tick(symbol):
         tick = tick_consumer.get(symbol)
+        if tick and provider_selection is not None and any(
+                tick.get(key) != provider_selection.get(key)
+                for key in ("provider", "config_revision", "session_fingerprint")):
+            tick = None
+        if tick and provider_evidence_reader is not None:
+            expected = provider_evidence_reader()
+            if not isinstance(expected, dict) or any(tick.get(key) != expected.get(key)
+                    for key in ('provider', 'config_revision', 'mapping_digest',
+                                'catalog_digest', 'session_fingerprint')):
+                tick = None
         if tick and tick_consumer.is_fresh(tick, max_age_seconds):
             return jsonify(public_tick(tick))
         if tick:

@@ -1,0 +1,17 @@
+{
+  "symbol_provider": {
+    "mode": "selected",
+    "ready": true,
+    "peer_match": true,
+    "stable": true,
+    "evidence": {
+      "provider": "native",
+      "config_revision": "route-7",
+      "mapping_digest": "mapping-digest",
+      "catalog_digest": "catalog-digest",
+      "session_fingerprint": "opaque-session",
+      "generation": 4,
+      "epoch": "process-epoch"
+    }
+  }
+}

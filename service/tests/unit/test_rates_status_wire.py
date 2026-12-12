@@ -139,4 +139,8 @@ def test_rates_status_top_level_ready_fails_closed_for_unqualified_metadata(fiel
     with _app_with_readiness({"XAUUSDm:M5": item}).test_client() as client:
         response = client.get("/api/v1/rates/status")
     assert response.status_code == 200
-    assert response.get_json()["ready"] is False
+    body = response.get_json()
+    assert body["ready"] is False
+    availability = body["cache_availability"]["XAUUSDm:M5"]
+    assert availability["available"] is True
+    assert availability["gaps_verified"] is (field != "gaps")

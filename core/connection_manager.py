@@ -8,8 +8,8 @@ from service.config import load_settings
 _CLOSED_MARKER = '_trade_data_connection_closed'
 
 
-def close_mt5_connection(mt5):
-    """Close both MT5 and the transport owned by pymt5linux.
+def close_mt5_connection(mt5, *, shutdown_terminal=True):
+    """Close the pymt5linux transport and shut down MT5 if owned.
 
     pymt5linux's ``shutdown()`` only invokes the remote MetaTrader5 shutdown;
     it does not close the private RPyC connection. Prefer a public ``close``
@@ -29,10 +29,11 @@ def close_mt5_connection(mt5):
     except Exception:
         pass
 
-    shutdown = getattr(mt5, 'shutdown', None)
-    if callable(shutdown):
+    if shutdown_terminal:
         try:
-            shutdown()
+            shutdown = getattr(mt5, 'shutdown', None)
+            if callable(shutdown):
+                shutdown()
         except Exception:
             pass
 
@@ -147,6 +148,10 @@ class MT5Connector:
         active = self.accounts['active_provider']
         return self.accounts['providers'][active]
 
+    def release(self, mt5):
+        """Release this connector's transport using its account mode."""
+        close_mt5_connection(mt5, shutdown_terminal=self.mode == 'managed')
+
     def connect(self):
         host = self.connection.default_host
         port = self.connection.port
@@ -187,4 +192,4 @@ class MT5Connector:
             ) from exc
         finally:
             if mt5 is not None and not initialized:
-                close_mt5_connection(mt5)
+                self.release(mt5)

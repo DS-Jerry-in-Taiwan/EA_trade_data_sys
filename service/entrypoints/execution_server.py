@@ -8,7 +8,7 @@ from service.execution.app import ExecutionContext, create_execution_app
 from service.execution.idempotency import IdempotencyStore
 from service.execution.authorization import AuthorizationStore
 from service.execution.mt5_adapter import MT5ExecutionAdapter
-from service.infrastructure.mt5.client import MT5Client
+from service.infrastructure.mt5.client_factory import build_mt5_client
 
 
 def _enabled(value):
@@ -17,7 +17,7 @@ def _enabled(value):
 
 def build_execution_server():
     settings = load_settings()
-    client = MT5Client(symbol_aliases=settings.symbol_aliases, settings=settings)
+    client = build_mt5_client(settings=settings, symbol_aliases=settings.symbol_aliases)
     symbols = [item.name for item in settings.history_service.symbols]
     adapter = MT5ExecutionAdapter(client, symbols)
     adapter.broker_time = settings.broker_time

@@ -1,0 +1,22 @@
+# Non-secret deployment configuration. Load the API key privately at startup.
+services:
+  mt5-server:
+    volumes:
+      - type: bind
+        source: /home/ubuntu/projects/EA_trade_data_sys/mt5docker/MT5_Data
+        target: /mt5docker/MT5_Data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /home/ubuntu/projects/EA_trade_data_sys/mt5docker/MT5_Data
+        target: /opt/wineprefix/drive_c/users/root/AppData/Roaming/MetaTrader 5
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /home/ubuntu/.config/ea-trading/mt5-wine-state-20261009/wineprefix
+        target: /opt/wineprefix
+        bind:
+          create_host_path: false
+    environment:
+      MT5_UPDATE_TIMEOUT: "600"
+      MT5_AUTH_MAINTENANCE_TIMEOUT: "900"
