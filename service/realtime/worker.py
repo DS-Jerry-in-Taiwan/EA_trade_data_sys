@@ -1,14 +1,16 @@
 """Exclusive owner of periodic MT5 Tick acquisition."""
 
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
 
 from service.config import Settings, load_settings
 from service.infrastructure.ipc.tick_protocol import DEFAULT_SOCKET_PATH, PROTOCOL_VERSION
-from service.infrastructure.mt5.client import MT5Client
+from service.infrastructure.mt5.client_factory import build_mt5_client
 from service.infrastructure.mt5.session import session_identity
 from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
+from service.infrastructure.mt5.evidence import EvidenceState, EvidenceStore
 from service.infrastructure.status.component_status import atomic_write_status
 from service.config.time import normalize_mt5_epoch
 from service.realtime.publisher import TickPublisher
@@ -30,9 +32,16 @@ class TickService:
         self.socket_path = cfg.socket_path or DEFAULT_SOCKET_PATH
         self.max_retry_seconds = cfg.max_retry_seconds
         self.status_path = cfg.status_path
+        self.evidence_store = EvidenceStore(
+            os.environ.get("MT5_EVIDENCE_PATH", "/run/trade-data/mt5-evidence.json")
+        )
+        self.config_revision = (
+            settings.symbol_routing.config_revision
+            if settings.symbol_routing is not None else None
+        )
         self.mt5_client = (
             mt5_client if mt5_client is not None
-            else MT5Client(symbol_aliases=settings.symbol_aliases, settings=settings)
+            else build_mt5_client(settings=settings, symbol_aliases=settings.symbol_aliases)
         )
         self.publisher = publisher if publisher is not None else TickPublisher(self.socket_path)
         self.snapshot_store = (
@@ -88,9 +97,23 @@ class TickService:
                     'session_fingerprint', 'session_generation', 'provider',
                     'config_revision', 'mapping_digest', 'catalog_digest')
                     if key in identity})
-            return atomic_write_status(
+            payload = atomic_write_status(
                 self.status_path, 'tick_service', state, symbols=self.symbols, **details
             )
+            evidence_state = "ready" if state == "healthy" else (
+                "degraded" if state in {"starting", "syncing"} else "error"
+            )
+            try:
+                self.evidence_store.update_component(
+                    "tick", EvidenceState(
+                        state=evidence_state, reason=details.get("detail"),
+                        observed_at=payload["updated_at"],
+                        details={"published_symbols": details.get("published_symbols", [])},
+                    ), config_revision=self.config_revision,
+                )
+            except (OSError, ValueError):
+                pass
+            return payload
         except OSError as exc:
             print(f'[TickService] Status publication failed: {exc}')
             return None

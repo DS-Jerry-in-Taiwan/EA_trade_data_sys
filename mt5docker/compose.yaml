@@ -48,9 +48,14 @@ services:
       MT5_CONNECTION_MODE: ${MT5_CONNECTION_MODE:-terminal}
       TRADE_DATA_CONFIG: ${TRADE_DATA_CONFIG:-}
       MT5_SETTINGS_PATH: ${MT5_SETTINGS_PATH:-}
+      MT5_OWNER_SOCKET: /run/trade-data/mt5-owner.sock
+      MT5_QUOTE_SCHEDULE_DIR: /run/trade-data/quote-sessions
     volumes:
       # 將整個專案代碼映射到 /app
       - ..:/app
+      - trade-data-runtime:/run/trade-data
+      # Optional MT5 EA export. Read-only in Data.
+      - "/home/ubuntu/projects/EA_trade_data_sys/mt5docker/MT5_Data/MQL5/Files/QuoteSessions:/run/trade-data/quote-sessions:ro"
     ports:
       - "0.0.0.0:8090:8090"
     entrypoint: /app/mt5docker/start_runner.sh
@@ -86,10 +91,12 @@ services:
       MT5_CONNECTION_MODE: ${MT5_CONNECTION_MODE:-terminal}
       TRADE_DATA_CONFIG: ${TRADE_DATA_CONFIG:-}
       MT5_SETTINGS_PATH: ${MT5_SETTINGS_PATH:-}
+      MT5_OWNER_SOCKET: /run/trade-data/mt5-owner.sock
       EXECUTION_IDEMPOTENCY_DB: /app/runtime/execution/idempotency.sqlite3
       EXECUTION_AUTHORIZATION_DB: /app/runtime/execution/authorization.sqlite3
     volumes:
       - ..:/app
+      - trade-data-runtime:/run/trade-data:ro
       # Keep durable idempotency records on the deployment worktree across
       # execution-service container recreation.
       - ../runtime:/app/runtime
@@ -110,3 +117,6 @@ services:
       retries: 3
       start_period: 150s
     restart: always
+
+volumes:
+  trade-data-runtime:

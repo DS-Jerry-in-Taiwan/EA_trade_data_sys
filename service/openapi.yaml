@@ -495,6 +495,15 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/HistoryMetadata'
+        cache_availability:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [available, gaps_verified]
+            properties:
+              available: {type: boolean}
+              gaps_verified: {type: boolean}
         provenance_id: {type: string, nullable: true}
         publication_version: {type: integer, minimum: 0}
         last_successful_scan: {type: string, format: date-time, nullable: true}
@@ -528,6 +537,13 @@ components:
           $ref: '#/components/schemas/SymbolProviderHealth'
         tick_ipc_connected:
           type: boolean
+        shared_evidence:
+          type: object
+          nullable: true
+          description: >-
+            Session evidence that the MT5 session owner and the workers publish.
+            The value is {state: unknown, reason: evidence_unavailable} when the
+            file is missing, stale or invalid, and null when no reader is configured.
         symbols_tracked:
           type: array
           items:

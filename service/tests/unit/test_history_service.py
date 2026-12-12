@@ -163,6 +163,61 @@ def test_bounded_gap_verification_repairs_or_fails_closed(tmp_path, mode):
         assert not Path(f'{path}.ready').exists()
 
 
+def test_unknown_calendar_gap_does_not_block_publishing_observed_bars(tmp_path):
+    from service.infrastructure.mt5.calendar import UnknownCalendar
+
+    rows = [_bar('2026-09-08T10:00:00Z'), _bar('2026-09-08T11:00:00Z')]
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['M15'],
+                  minimum_bars={'M15': 2})
+    client = FakeMT5Client(rows)
+    worker = HistoryService(
+        config_path=config, mt5_client=client, calendar_adapter=UnknownCalendar(),
+    )
+
+    worker.fetch_incremental(now=datetime(2026, 9, 8, 12, tzinfo=timezone.utc))
+
+    status = worker.get_sync_status()['BTC:M15']
+    published = pd.read_csv(tmp_path / 'history' / 'BTC_M15.csv')
+    assert status['state'] == 'ready'
+    assert len(published) == 2
+    assert status['gaps'] == [{
+        'start': '2026-09-08T10:00:00Z',
+        'end': '2026-09-08T11:00:00Z',
+        'session_close': None,
+        'session_reopen': None,
+        'classification': 'unknown',
+    }]
+
+
+def test_many_unknown_calendar_gaps_skip_mt5_range_verification(tmp_path):
+    from service.infrastructure.mt5.calendar import UnknownCalendar
+
+    rows = [_bar(pd.Timestamp('2026-09-08T10:00:00Z') + pd.Timedelta(hours=i))
+            for i in range(10)]
+
+    class NoRangeMT5(FakeMT5):
+        def copy_rates_range(self, *args, **kwargs):
+            raise AssertionError('unknown calendar gaps must not call range verification')
+
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['M15'],
+                  minimum_bars={'M15': 2}, retention_margin_bars=20)
+    client = FakeMT5Client(rows)
+    client.mt5 = NoRangeMT5(rows)
+    worker = HistoryService(
+        config_path=config, mt5_client=client, calendar_adapter=UnknownCalendar(),
+    )
+
+    # All ten hourly bars (10:00-19:00) must be closed M15 bars at ``now``.
+    worker.fetch_incremental(now=datetime(2026, 9, 8, 20, tzinfo=timezone.utc))
+
+    status = worker.get_sync_status()['BTC:M15']
+    assert status['state'] == 'ready'
+    assert len(status['gaps']) == 9
+    assert all(gap['classification'] == 'unknown' for gap in status['gaps'])
+
+
 @pytest.mark.parametrize('change', ['session', 'timeout', 'invalid', 'expired'])
 def test_gap_verification_guard_and_memo_expiry(tmp_path, change):
     rows = [_bar('2026-09-08T10:00:00Z'), _bar('2026-09-08T11:00:00Z')]

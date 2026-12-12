@@ -53,6 +53,7 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
         # shape so clients never have to infer symbol or session identity.
         sessions = {}
         cache_readiness = {}
+        cache_availability = {}
         for key, item in readiness.items():
             if not isinstance(item, dict):
                 return jsonify({"schema_version": 1, "status": "unknown", "ready": False,
@@ -151,6 +152,13 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                                 "error": "invalid_history_metadata"}), 503
             sessions[f"{logical}:{normalized_timeframe}"] = envelope
             cache_readiness[f"{logical}:{normalized_timeframe}"] = history
+            cache_availability[f"{logical}:{normalized_timeframe}"] = {
+                "available": history["state"] == "ready" and history["bars"] > 0,
+                "gaps_verified": all(
+                    gap["classification"] == "expected_session_break"
+                    for gap in history["gaps"]
+                ),
+            }
 
         # Aggregate readiness is deliberately stricter than the worker's
         # cache state.  A cache can contain enough bars while its broker
@@ -182,6 +190,7 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
             "history": sessions,
             "history_sessions": sessions,
             "cache_readiness": cache_readiness,
+            "cache_availability": cache_availability,
             "provenance_id": payload.get("provenance_id"),
             "publication_version": payload.get("publication_version", 0),
             "last_successful_scan": payload.get("last_successful_scan"),

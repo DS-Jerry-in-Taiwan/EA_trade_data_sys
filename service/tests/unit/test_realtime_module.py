@@ -34,7 +34,13 @@ def test_realtime_worker_is_only_symbol_info_tick_owner():
     # contract independent of filesystem ordering while still making sure a
     # source file is not counted twice by the discovery scan.
     assert len(owners) == len(set(owners))
-    assert set(owners) == {"execution/mt5_adapter.py", "realtime/worker.py"}
+    # The shared session owner is the transport that executes allowlisted
+    # reads for both processes. It forwards calls; it does not stream.
+    assert set(owners) == {
+        "execution/mt5_adapter.py",
+        "realtime/worker.py",
+        "infrastructure/mt5/session_owner.py",
+    }
 
 
 def test_snapshot_store_atomically_replaces_latest_file(tmp_path):

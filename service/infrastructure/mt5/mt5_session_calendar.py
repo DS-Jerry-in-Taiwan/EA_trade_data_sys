@@ -32,7 +32,10 @@ class MT5SessionCalendarAdapter:
                 if isinstance(result, dict): return CalendarObservation(**result)
             except Exception: pass
         mt5 = getattr(self.mt5_client, "mt5", None)
-        classifier = getattr(mt5, "classify_gap", None)
+        try:
+            classifier = getattr(mt5, "classify_gap", None)
+        except (AttributeError, ConnectionError):
+            classifier = None
         if callable(classifier):
             try:
                 result = classifier(broker_symbol, start, end, timeframe)

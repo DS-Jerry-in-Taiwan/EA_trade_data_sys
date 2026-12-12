@@ -1,6 +1,7 @@
 """Composition root and executable entrypoint for the public Gateway."""
 
 import atexit
+import os
 import signal
 
 from service.config import load_settings, resolve_config_path
@@ -8,7 +9,8 @@ from service.gateway.app import GatewayContext, create_app
 from service.history.query_service import HistoryQueryService
 from service.history.repository import HistoryRepository, history_storage_id
 from service.infrastructure.ipc.tick_protocol import DEFAULT_SOCKET_PATH
-from service.infrastructure.mt5.client import MT5Client
+from service.infrastructure.mt5.client_factory import build_mt5_client
+from service.infrastructure.mt5.evidence import EvidenceStore
 from service.infrastructure.mt5.mapping_evidence import observe_provider_mapping
 from service.infrastructure.observability import metrics
 from service.infrastructure.status.component_status import read_status
@@ -25,7 +27,7 @@ def build_gateway(config_path=None):
     tick_cfg, history_cfg = settings.tick_service, settings.history_service
     tick_interval = tick_cfg.update_interval_seconds
     history_interval = history_cfg.update_interval_seconds
-    client = MT5Client(symbol_aliases=settings.symbol_aliases, settings=settings)
+    client = build_mt5_client(settings=settings, symbol_aliases=settings.symbol_aliases)
     account_service = AccountService(settings=settings, mt5_client=client)
     provider_selection = (
         {
@@ -81,6 +83,9 @@ def build_gateway(config_path=None):
         ),
         provider_evidence_reader=(
             provider_evidence if settings.symbol_routing is not None else None
+        ),
+        evidence_reader=EvidenceStore(
+            os.environ.get("MT5_EVIDENCE_PATH", "/run/trade-data/mt5-evidence.json")
         ),
     )
     return create_app(context), client

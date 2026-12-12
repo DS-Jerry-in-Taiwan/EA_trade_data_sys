@@ -28,6 +28,17 @@ def health_payload(context):
     )
     if not history_config_ok:
         history = dict(history, state='unhealthy', error='history_configuration_unavailable')
+    shared_evidence = None
+    evidence_reader = getattr(context, "evidence_reader", None)
+    if evidence_reader is not None:
+        try:
+            evidence = evidence_reader.load()
+            shared_evidence = (
+                {"state": "unknown", "reason": "evidence_unavailable"}
+                if evidence is None else evidence.to_dict()
+            )
+        except Exception:
+            shared_evidence = {"state": "unknown", "reason": "evidence_unavailable"}
     account_service = getattr(context, "account_service", None)
     session_status = {
         "state": "unknown", "ready": False, "generation": 0,
@@ -90,6 +101,7 @@ def health_payload(context):
             "account_session": session_status,
             "tick_ipc_connected": context.tick_consumer.connected,
             "symbol_provider": provider_mapping,
+            "shared_evidence": shared_evidence,
             "symbols_tracked": expected, "fresh_symbols": fresh,
             "timestamp": datetime.now(timezone.utc).isoformat()}
 

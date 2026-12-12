@@ -16,7 +16,11 @@ def test_history_entrypoint_delegates_to_modular_worker():
     source = (SERVICE_ROOT / "entrypoints" / "history_worker.py").read_text(
         encoding="utf-8"
     )
-    assert "from service.history.worker import main" in source
+    # The entrypoint is the composition root (b93d3f6): it builds the modular
+    # HistoryService and attaches the fail-closed calendar composer.
+    assert "from service.history.worker import HistoryService" in source
+    assert "def build_history_service" in source
+    assert "CalendarEvidenceComposer(" in source
 
 
 def test_history_and_trade_query_use_only_modular_mt5_infrastructure():

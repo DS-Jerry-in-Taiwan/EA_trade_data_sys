@@ -1,43 +1,30 @@
 connection:
-  # terminal attaches to the account currently selected in MT5/noVNC.
-  # managed is an explicit opt-in and reads MT5_ACCOUNTS_PATH.
-  mode: "terminal"
-  default_host: "mt5-server"
+  mode: terminal
+  default_host: mt5-server
   port: 8001
   timeout: 10
-
-# FTMO/OANDA MetaTrader server timestamps are local wall-clock values.
-# The platform schedule is validity bounded; unknown periods fail closed.
 broker_time:
-  timezone: "FTMO/OANDA MetaTrader"
-  source: "FTMO/OANDA platform trading update schedule"
-  schedule:
-    - valid_from: "2026-03-29T00:00:00"
-      valid_until: "2026-11-02T00:00:00"
-      offset_seconds: 10800
-    - valid_from: "2026-11-02T00:00:00"
-      valid_until: "2027-03-28T00:00:00"
-      offset_seconds: 7200
-
-# Keep public API/cache names in the service sections below. Configure exact
-# broker names here only when the catalog has ambiguous/other naming schemes.
-# Each alias is checked against the connected account's catalog; missing aliases
-# fail closed after reconnect/account changes. BTC infers USD, never USDT.
-# Example, once verified against the broker: {"XAUUSDm": "XAU_USD"}
+  timezone: UTC
+  source: Exness official instrument trading hours, Exness Demo BTCUSDm raw tick compared
+    with UTC 2026-12-05; XAUUSDm raw tick time_msc within 0.5 s of UTC 2026-12-11;
+    XAUUSDm H1 daily break at server 21:00 Apr-Oct and 22:00 from Nov 2026 (US DST
+    shift seen on a UTC clock, no server DST) (issue 174)
 symbol_aliases: {}
-
 tick_service:
   enabled: true
-  symbols: ["XAUUSD.sim", "EURUSD.sim", "GBPUSD.sim", "BTCUSD.sim"]
+  symbols:
+  - XAUUSDm
+  - EURUSDm
+  - GBPUSDm
+  - BTC
   update_interval_seconds: 60
-  socket_path: "/run/trade-data/ticks.sock"
-  status_path: "/run/trade-data/tick-status.json"
+  socket_path: /run/trade-data/ticks.sock
+  status_path: /run/trade-data/tick-status.json
   max_age_seconds: 120
-  output_dir: "/app/service/data/ticks"
-
+  output_dir: /app/service/data/ticks
 history_service:
   enabled: true
-  status_path: "/run/trade-data/history-status.json"
+  status_path: /run/trade-data/history-status.json
   minimum_bars:
     M5: 500
     M15: 200
@@ -45,27 +32,41 @@ history_service:
     D1: 200
   fetch_margin_bars: 20
   symbols:
-    - name: "XAUUSD.sim"
-      timeframes: ["M5", "M15", "H1", "D1"]
-    - name: "EURUSD.sim"
-      timeframes: ["M5", "M15", "H1", "D1"]
-    - name: "GBPUSD.sim"
-      timeframes: ["M5", "M15", "H1", "D1"]
-    - name: "BTCUSD.sim"
-      timeframes: ["M5", "M15", "H1", "D1"]
+  - name: XAUUSDm
+    timeframes:
+    - M5
+    - M15
+    - H1
+    - D1
+  - name: EURUSDm
+    timeframes:
+    - M5
+    - M15
+    - H1
+    - D1
+  - name: GBPUSDm
+    timeframes:
+    - M5
+    - M15
+    - H1
+    - D1
+  - name: BTC
+    timeframes:
+    - M5
+    - M15
+    - H1
+    - D1
   update_interval_seconds: 60
-  data_path: "/app/service/data/history"
+  data_path: /app/service/data/history
   calendar:
     enabled: false
     complete: false
-    source: ""
-    revision: ""
-
+    source: ''
+    revision: ''
 api_gateway:
-  host: "0.0.0.0"
+  host: 0.0.0.0
   port: 8090
-  readonly_api_key_env: "READONLY_API_KEY"
-
+  readonly_api_key_env: READONLY_API_KEY
 trade_query:
   default_days: 7
   max_days: 90

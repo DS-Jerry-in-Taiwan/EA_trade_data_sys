@@ -11,12 +11,13 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 from service.config import Settings, load_settings
 from service.history.repository import history_storage_id
-from service.infrastructure.mt5.client import MT5Client
+from service.infrastructure.mt5.client_factory import build_mt5_client
 from service.infrastructure.mt5.session import AccountSessionTransition, session_identity
 from service.infrastructure.mt5.calendar import CalendarObservation, normalize_utc
 from service.infrastructure.status.component_status import (
     atomic_write_status,
 )
+from service.infrastructure.mt5.evidence import EvidenceState, EvidenceStore
 
 class HistoryService:
     SUPPORTED_TIMEFRAMES = {
@@ -43,6 +44,13 @@ class HistoryService:
         self.interval = cfg.update_interval_seconds
         self.data_path = cfg.data_path
         self.status_path = cfg.status_path
+        self.evidence_store = EvidenceStore(
+            os.environ.get("MT5_EVIDENCE_PATH", "/run/trade-data/mt5-evidence.json")
+        )
+        self.config_revision = (
+            settings.symbol_routing.config_revision
+            if settings.symbol_routing is not None else None
+        )
         configured_minimums = cfg.minimum_bars
         self.minimum_bars = {
             timeframe: int(configured_minimums.get(timeframe, minimum))
@@ -74,7 +82,7 @@ class HistoryService:
             raise ValueError('minimum_bars values must be positive')
         self.mt5_client = (
             mt5_client if mt5_client is not None
-            else MT5Client(symbol_aliases=settings.symbol_aliases, settings=settings)
+            else build_mt5_client(settings=settings, symbol_aliases=settings.symbol_aliases)
         )
         self.calendar_adapter = calendar_adapter
         self._resolver_initialized = False
@@ -167,7 +175,7 @@ class HistoryService:
                 details.update({key: getattr(snapshot, key) for key in (
                     'provider', 'config_revision', 'mapping_digest', 'catalog_digest')})
         try:
-            return atomic_write_status(
+            payload = atomic_write_status(
                 self.status_path, 'history_service', state,
                 # ``heartbeat`` is liveness only.  Consumers must use
                 # ``cache_readiness`` for a cache-level readiness decision.
@@ -182,6 +190,20 @@ class HistoryService:
                 last_successful_publish=self.last_successful_publish,
                 **details,
             )
+            evidence_state = "ready" if state == "healthy" else (
+                "degraded" if state in {"starting", "syncing"} else "error"
+            )
+            try:
+                self.evidence_store.update_component(
+                    "history", EvidenceState(
+                        state=evidence_state, reason=details.get("detail"),
+                        observed_at=payload["updated_at"],
+                        details={"publication_version": self.publication_version},
+                    ), config_revision=self.config_revision,
+                )
+            except (OSError, ValueError):
+                pass
+            return payload
         except OSError as exc:
             # A full/read-only runtime directory degrades observability, not
             # the independent history persistence loop itself.
@@ -190,7 +212,9 @@ class HistoryService:
 
     def _session_generation(self):
         guard = getattr(self.mt5_client, 'session_guard', None)
-        return getattr(guard, 'generation', None)
+        if guard is not None:
+            return getattr(guard, 'generation', None)
+        return getattr(self.mt5_client, 'session_generation', None)
 
     def _session_identity(self):
         getter = getattr(self.mt5_client, 'session_status', None)
@@ -346,13 +370,17 @@ class HistoryService:
                 continue
             if signature in remembered:
                 continue
+            # No calendar seam (direct construction, tests): fall through to
+            # bounded MT5 range verification as before. A configured seam that
+            # answers ``unknown`` keeps the observed bars and records the gap.
             if self.calendar_adapter is not None:
                 left_time = left['time'].to_pydatetime()
                 right_time = right['time'].to_pydatetime()
                 try:
-                    classify = getattr(self.calendar_adapter, 'classify_gap', None)
+                    adapter = self.calendar_adapter
+                    classify = getattr(adapter, 'classify_gap', None)
                     if classify is None:
-                        classify = getattr(self.calendar_adapter, 'classify', None)
+                        classify = getattr(adapter, 'classify', None)
                     if classify is None:
                         raise ValueError('calendar adapter does not implement classify_gap')
                     observation = classify(symbol, left_time, right_time, timeframe)
@@ -377,7 +405,11 @@ class HistoryService:
                 remembered_metadata[signature] = evidence
                 gap_metadata.append(evidence)
                 if observation.state == 'unknown':
-                    raise ValueError('calendar gap state is unknown')
+                    # The bars remain usable as returned by MT5. Without a
+                    # calendar answer, range verification cannot prove a closure
+                    # and must not prevent publication or consume the per-cycle
+                    # MT5 verification budget.
+                    continue
                 if observation.state == 'closed':
                     remembered.add(signature)
                     self._verified_gaps[key] = (identity, remembered, verified_at)

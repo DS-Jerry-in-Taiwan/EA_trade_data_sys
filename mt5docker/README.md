@@ -3,7 +3,7 @@
 This directory defines the three-container runtime for the trade-data application:
 
 - `mt5-server` runs the Wine MT5 terminal, VNC and the `pymt5linux` RPyC bridge.
-- `trade-data-service` runs one application image/container with three supervised OS processes: `service.entrypoints.tick_worker`, `service.entrypoints.history_worker` and `service.entrypoints.api_gateway`.
+- `trade-data-service` runs one application image/container with one MT5 session owner and three supervised reader processes: `service.entrypoints.session_owner`, `service.entrypoints.tick_worker`, `service.entrypoints.history_worker` and `service.entrypoints.api_gateway`.
 - `execution-service` runs the separately gated execution API on port `8091`.
 
 Port `8090` on API Gateway serves external trade-data reads; port `8091` serves the execution contract, with mutations gated separately. RPyC port `8001` is reachable only through the Compose network and must not be published on the host. VNC is an operational interface, not a trade-data API.
@@ -21,7 +21,7 @@ The lifecycle is ordered as follows:
 2. The RPyC bridge starts only after exactly one normal terminal confirms fresh Journal authorization. Its healthcheck fails if the terminal exits, launches an updater, requires installation/restart, or has an ambiguous update event. Recognized background update availability/check/download events alone do not fail health.
 3. Compose starts `trade-data-service` and `execution-service` after `mt5-server` is healthy.
 4. `start_runner.sh` installs `/app/mt5docker/requirements.txt` from the bind-mounted checkout, then `exec`s `service.runtime.supervisor`. These packages are installed at service startup; they are not baked into the image.
-5. The supervisor starts Tick Service, History Worker and API Gateway. If any child exits unexpectedly, it terminates the others and exits non-zero so the container restart policy can act.
+5. The supervisor starts Session Owner first, waits for its Unix socket, then starts Tick Service, History Worker and API Gateway. If any child exits unexpectedly, it terminates the others and exits non-zero so the container restart policy can act.
 6. `trade-data-service` becomes healthy only when Gateway reports HTTP 200 and `ready: true`.
 
 The repository checkout is bind-mounted at `/app`; the running code and requirements therefore come from the deployment worktree selected by Compose.
@@ -54,7 +54,7 @@ MT5 terminal <- internal RPyC -> Tick Service -> /run/trade-data/ticks.sock -> A
 
 External clients establish HTTP or Socket.IO connections only with Gateway on `8090`. A Socket.IO client emits `subscribe` with a logical symbol, receives an immediate fresh snapshot when available, then receives pushed `tick` events until it unsubscribes or disconnects. The WebSocket transport itself does not poll MT5.
 
-Each process owns its own `MT5Client` lifecycle and reconnect behavior. On `SIGTERM` or `SIGINT`, the supervisor forwards graceful termination to all process groups, waits up to `SUPERVISOR_SHUTDOWN_TIMEOUT`, and only then sends `SIGKILL` to remaining children. Tick Service removes only the Unix socket inode it owns; Gateway stops its IPC consumer before closing its MT5 client.
+The data container supervises one `service.entrypoints.session_owner` process before the tick, history, and gateway processes. The owner holds the only MT5 RPyC connection and publishes `/run/trade-data/mt5-owner.sock` plus the atomic session evidence file. The data and execution containers mount the same runtime volume. Data readers use `OwnerClient` when `MT5_OWNER_SOCKET` is set. Execution mutations remain disabled and mutation operations are not in the owner allowlist. On `SIGTERM` or `SIGINT`, the supervisor sends `SIGTERM` to the readers first and to the owner last, in one pass without a wait between them, waits up to `SUPERVISOR_SHUTDOWN_TIMEOUT`, and only then sends `SIGKILL` to remaining children. Tick Service removes only the Unix socket inode it owns; Gateway stops its IPC consumer before closing its owner adapter.
 
 ## Verification
 
