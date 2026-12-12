@@ -115,6 +115,15 @@ class UnknownCalendar:
         )
 
 
+class UnconfiguredCalendar(UnknownCalendar):
+    """Marker for a deployment that has no broker calendar configured.
+
+    It answers ``unknown`` like :class:`UnknownCalendar`. The composer uses
+    the type to tell "no broker exception source exists" apart from "a
+    configured source could not answer", which must stay fail-closed.
+    """
+
+
 class BrokerSessionCalendarAdapter:
     """Small rule based adapter useful as a broker supplied implementation.
 
@@ -187,7 +196,9 @@ BrokerCalendarAdapter = BrokerSessionCalendarAdapter
 
 def calendar_from_mapping(raw: Mapping | None) -> BrokerSessionCalendar | UnknownCalendar:
     """Build a calendar adapter from non-secret typed deployment settings."""
-    if not isinstance(raw, Mapping) or not raw.get("enabled", False) or not raw.get("complete", False):
+    if not isinstance(raw, Mapping) or not raw.get("enabled", False):
+        return UnconfiguredCalendar()
+    if not raw.get("complete", False):
         return UnknownCalendar()
     source = raw.get("source")
     revision = raw.get("revision")
@@ -238,6 +249,7 @@ __all__ = [
     "CalendarObservation",
     "CalendarState",
     "BrokerSessionCalendarAdapter",
+    "UnconfiguredCalendar",
     "BrokerCalendarAdapter",
     "UnknownCalendar",
     "normalize_utc",

@@ -1,5 +1,6 @@
 """Executable composition root for the history worker process."""
 
+import os
 import signal
 
 from service.config import load_settings
@@ -8,6 +9,11 @@ from service.infrastructure.mt5.calendar import calendar_from_mapping
 from service.infrastructure.mt5.calendar_composer import CalendarEvidenceComposer
 from service.infrastructure.mt5.calendar import UnknownCalendar
 from service.infrastructure.mt5.mt5_session_calendar import MT5SessionCalendarAdapter
+from service.infrastructure.mt5.quote_session_calendar import (
+    QuoteScheduleSessionProvider,
+    QuoteScheduleWindowStore,
+    owner_quote_schedule_fetcher,
+)
 
 
 def build_history_service(config_path=None, *, settings=None,
@@ -31,9 +37,17 @@ def build_history_service(config_path=None, *, settings=None,
         configured_broker = calendar_from_mapping(settings.history_service.calendar)
     configured_mt5 = mt5_sessions
     if configured_mt5 is None:
+        # The terminal's exported weekly sessions are evidence only inside
+        # the observed validity window of their revision (issue 176).
+        session_provider = QuoteScheduleSessionProvider(
+            owner_quote_schedule_fetcher(service.mt5_client),
+            QuoteScheduleWindowStore(os.environ.get(
+                "MT5_QUOTE_WINDOW_PATH", "/run/trade-data/quote-schedule-windows.json")),
+        )
         configured_mt5 = MT5SessionCalendarAdapter(
             mt5_client=service.mt5_client,
             symbol_resolver=service.mt5_client,
+            session_provider=session_provider,
         )
     service.calendar_adapter = CalendarEvidenceComposer(
         mt5_sessions=configured_mt5 or UnknownCalendar(),

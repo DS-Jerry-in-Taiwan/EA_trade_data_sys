@@ -1,0 +1,258 @@
+"""Classify history gaps from the terminal's exported weekly quote sessions.
+
+The MQL5 exporter publishes only the *current* weekly schedule. It carries no
+holidays and no history of earlier schedules (for example the US DST shift
+moves the XAUUSDm daily break between 21:00 and 22:00 UTC). A schedule is
+therefore evidence only for the period in which it was actually observed.
+
+``QuoteScheduleWindowStore`` persists, per server and symbol, contiguous
+observation segments of one schedule revision. ``QuoteScheduleSessionProvider``
+classifies a gap only when the whole gap lies inside one segment of the
+revision that is valid now; every other gap stays ``unknown``.
+
+Inside a valid segment a gap is ``closed`` only when no missing bar interval
+touches a scheduled quote session. Holidays and irregular closures fall in
+scheduled sessions, so they are reported ``open`` (the history worker then
+verifies the range against MT5 and publishes ``cache_backfill_gap``); the
+weekly schedule never turns them into an expected session break.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Mapping
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .calendar import CalendarObservation, normalize_utc
+
+SOURCE = "mt5:mql5-session"
+DEFAULT_WINDOW_PATH = "/run/trade-data/quote-schedule-windows.json"
+# The history worker re-classifies remembered gaps at least hourly, so a
+# healthy process observes the schedule well inside this bound. A longer
+# silence starts a new segment: nothing proves the schedule held meanwhile.
+DEFAULT_MAX_SILENCE = timedelta(hours=3)
+DEFAULT_FETCH_TTL_SECONDS = 60.0
+# Every gap classification observes the schedule. Persist an extension of the
+# same segment at most this often; the returned segment still ends at ``now``.
+DEFAULT_WRITE_INTERVAL = timedelta(seconds=60)
+MAX_SEGMENTS_PER_KEY = 64
+
+_TIMEFRAMES = {
+    "M5": timedelta(minutes=5),
+    "M15": timedelta(minutes=15),
+    "H1": timedelta(hours=1),
+    "D1": timedelta(days=1),
+}
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class QuoteScheduleWindowStore:
+    """Persist observed validity segments of each schedule revision."""
+
+    def __init__(self, path: str | os.PathLike = DEFAULT_WINDOW_PATH, *,
+                 max_silence: timedelta = DEFAULT_MAX_SILENCE,
+                 write_interval: timedelta = DEFAULT_WRITE_INTERVAL):
+        if max_silence <= timedelta(0):
+            raise ValueError("max_silence must be positive")
+        if write_interval < timedelta(0) or write_interval >= max_silence:
+            raise ValueError("write_interval must be non-negative and below max_silence")
+        self.path = Path(path)
+        self.max_silence = max_silence
+        self.write_interval = write_interval
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(server: str, symbol: str) -> str:
+        return f"{server}|{symbol}"
+
+    def _load(self) -> dict:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _save(self, data: Mapping) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".quote-windows.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, sort_keys=True)
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def observe(self, server: str, symbol: str, revision: str, now: datetime) -> dict:
+        """Record one observation and return the segment that now contains it."""
+        now = normalize_utc(now, "now")
+        with self._lock:
+            data = self._load()
+            segments = data.get(self._key(server, symbol))
+            if not isinstance(segments, list):
+                segments = []
+            last = segments[-1] if segments else None
+            extend = False
+            since = None
+            if isinstance(last, dict) and last.get("revision") == revision:
+                try:
+                    since = now - normalize_utc(last.get("last_seen"), "last_seen")
+                    extend = timedelta(0) <= since <= self.max_silence
+                except (TypeError, ValueError):
+                    extend = False
+            if extend and since < self.write_interval:
+                # Recently persisted; the stored segment already proves
+                # continuity up to ``now`` within the write interval.
+                return dict(last, last_seen=_iso(now))
+            if extend:
+                last["last_seen"] = _iso(now)
+                current = last
+            else:
+                current = {"revision": revision, "first_seen": _iso(now), "last_seen": _iso(now)}
+                segments.append(current)
+            data[self._key(server, symbol)] = segments[-MAX_SEGMENTS_PER_KEY:]
+            try:
+                self._save(data)
+            except OSError:
+                # Without durable evidence the window cannot outlive this
+                # call; report a zero-length segment so no gap qualifies.
+                return {"revision": revision, "first_seen": _iso(now), "last_seen": _iso(now)}
+            return dict(current)
+
+
+class QuoteScheduleSessionProvider:
+    """``session_provider`` for :class:`MT5SessionCalendarAdapter`.
+
+    ``fetch_schedule(symbol)`` returns the shared owner's ``quote_schedule``
+    mapping. Any failure, an unknown schedule, or a gap outside the observed
+    segment yields ``unknown``.
+    """
+
+    def __init__(self, fetch_schedule: Callable[[str], Mapping], store: QuoteScheduleWindowStore, *,
+                 clock: Callable[[], datetime] | None = None,
+                 fetch_ttl_seconds: float = DEFAULT_FETCH_TTL_SECONDS,
+                 monotonic: Callable[[], float] = time.monotonic):
+        self.fetch_schedule = fetch_schedule
+        self.store = store
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.fetch_ttl_seconds = float(fetch_ttl_seconds)
+        self.monotonic = monotonic
+        self._cache: dict[str, tuple[float, Mapping | None]] = {}
+
+    def _schedule(self, symbol: str):
+        cached = self._cache.get(symbol)
+        now = self.monotonic()
+        if cached is not None and now - cached[0] < self.fetch_ttl_seconds:
+            return cached[1]
+        try:
+            result = self.fetch_schedule(symbol)
+        except Exception:
+            result = None
+        if not isinstance(result, Mapping):
+            result = None
+        self._cache[symbol] = (now, result)
+        return result
+
+    @staticmethod
+    def _unknown(start, end, revision, reason):
+        return CalendarObservation(state="unknown", effective_from=start, effective_until=end,
+                                   source=SOURCE, revision=revision or "unknown", reason=reason)
+
+    def __call__(self, symbol: str, start: datetime, end: datetime, timeframe: str) -> CalendarObservation:
+        start, end = normalize_utc(start, "start"), normalize_utc(end, "end")
+        if end <= start:
+            raise ValueError("gap end must be after start")
+        step = _TIMEFRAMES.get(str(timeframe).upper())
+        if step is None:
+            return self._unknown(start, end, None, "unsupported_timeframe")
+        schedule = self._schedule(symbol)
+        if schedule is None or schedule.get("state") != "known":
+            reason = schedule.get("reason") if isinstance(schedule, Mapping) else "schedule_unavailable"
+            return self._unknown(start, end, None, f"schedule_{reason or 'unknown'}")
+        server, revision = schedule.get("server"), schedule.get("revision")
+        tz_name, sessions = schedule.get("timezone"), schedule.get("sessions")
+        if not all(isinstance(v, str) and v for v in (server, revision, tz_name)) or not isinstance(sessions, list):
+            return self._unknown(start, end, None, "schedule_invalid")
+        try:
+            zone = ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            return self._unknown(start, end, revision, "schedule_timezone_invalid")
+        segment = self.store.observe(server, symbol, revision, self.clock())
+        try:
+            first_seen = normalize_utc(segment["first_seen"], "first_seen")
+            last_seen = normalize_utc(segment["last_seen"], "last_seen")
+        except (KeyError, TypeError, ValueError):
+            return self._unknown(start, end, revision, "schedule_window_invalid")
+        if not (first_seen <= start and end <= last_seen):
+            return self._unknown(start, end, revision, "outside_observed_schedule_window")
+        try:
+            touches_session = self._missing_bars_touch_sessions(start, end, step, sessions, zone)
+        except (TypeError, ValueError, KeyError):
+            return self._unknown(start, end, revision, "schedule_invalid")
+        if touches_session:
+            return CalendarObservation(state="open", effective_from=start, effective_until=end,
+                                       source=SOURCE, revision=revision, reason="scheduled_quote_session")
+        return CalendarObservation(state="closed", effective_from=start, effective_until=end,
+                                   source=SOURCE, revision=revision, reason="weekly_quote_session_break")
+
+    @staticmethod
+    def _open_intervals(lower: datetime, upper: datetime, sessions, zone):
+        """Yield UTC [open, close) intervals of scheduled sessions near the range."""
+        local_lower = lower.astimezone(zone).date() - timedelta(days=1)
+        local_upper = upper.astimezone(zone).date() + timedelta(days=1)
+        day = local_lower
+        while day <= local_upper:
+            midnight = datetime(day.year, day.month, day.day, tzinfo=zone)
+            for session in sessions:
+                if int(session["weekday"]) != day.weekday():
+                    continue
+                s, e = int(session["start"]), int(session["end"])
+                if not 0 <= s < e <= 86400:
+                    raise ValueError("invalid session bounds")
+                yield ((midnight + timedelta(seconds=s)).astimezone(timezone.utc),
+                       (midnight + timedelta(seconds=e)).astimezone(timezone.utc))
+            day += timedelta(days=1)
+
+    @classmethod
+    def _missing_bars_touch_sessions(cls, start, end, step, sessions, zone) -> bool:
+        """True when any absent bar interval overlaps a scheduled session.
+
+        Bars exist at ``start`` and ``end``; the absent bars cover
+        ``[start + step, end)``. A bar is produced when any quote arrives in
+        its interval, so any overlap with a session means a bar was expected.
+        """
+        missing_from = start + step
+        if missing_from >= end:
+            return False
+        for open_at, close_at in cls._open_intervals(missing_from, end, sessions, zone):
+            if open_at < end and missing_from < close_at:
+                return True
+        return False
+
+
+def owner_quote_schedule_fetcher(client) -> Callable[[str], Mapping]:
+    """Read ``quote_schedule`` through the shared owner client, if present."""
+    def fetch(symbol: str):
+        call = getattr(client, "call", None)
+        if not callable(call):
+            return None
+        return call({"op": "quote_schedule", "symbol": symbol})
+    return fetch
+
+
+__all__ = [
+    "QuoteScheduleSessionProvider",
+    "QuoteScheduleWindowStore",
+    "owner_quote_schedule_fetcher",
+]
