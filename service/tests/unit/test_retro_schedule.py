@@ -306,3 +306,77 @@ def test_unreadable_retro_store_starts_empty(tmp_path):
     path = tmp_path / "retro.json"
     path.write_text("{not json", encoding="utf-8")
     assert RetroWindowStore(path).get(SERVER, "XAUUSDm", "H1", "rev-winter") is None
+
+
+# --- Orbit review on PR #196 -------------------------------------------------
+
+def test_any_recompute_failure_removes_the_record(tmp_path):
+    h = Harness(tmp_path)
+    h.prover.update("XAUUSDm", "H1", _xau())
+    changed = _xau()
+    changed.loc[changed["time"] == pd.Timestamp("2026-11-10T10:00:00Z"), "close"] = 2.0
+
+    def broken_store(*args, **kwargs):
+        raise OSError("observation store unreadable")
+    h.windows.earliest_first_seen = broken_store
+    with pytest.raises(OSError):
+        h.prover.update("XAUUSDm", "H1", changed)
+    assert h.retro.get(SERVER, "XAUUSDm", "H1", "rev-winter", unconfirmed=True) is None
+    assert h.classify("2026-11-10T21:00:00", "2026-11-10T23:00:00").state == "unknown"
+
+
+def test_edge_bars_outside_cap_and_anchor_are_in_the_digest(tmp_path):
+    h = Harness(tmp_path)
+    first = h.prover.update("XAUUSDm", "H1", _xau())
+    # The first bar after the weekend that holds first_seen (Sun 12-13 23:00)
+    # is edge evidence of a break that starts before the anchor.
+    changed = _xau()
+    changed.loc[changed["time"] == pd.Timestamp("2026-12-13T23:00:00Z"), "close"] = 2.0
+    second = h.prover.update("XAUUSDm", "H1", changed)
+    assert second["proof"]["scan_digest"] != first["proof"]["scan_digest"]
+    assert second["proof"]["bars_digest"] != first["proof"]["bars_digest"]
+    # The last bar before the first break after the cap (Mon 11-02 21:00).
+    edited = _xau()
+    edited.loc[edited["time"] == pd.Timestamp("2026-11-02T21:00:00Z"), "close"] = 3.0
+    third = h.prover.update("XAUUSDm", "H1", edited)
+    assert third["proof"]["scan_digest"] != first["proof"]["scan_digest"]
+
+
+def test_a_week_without_break_evidence_proves_nothing(tmp_path):
+    # first_seen right after the cap: the partial week holds no break.
+    h = Harness(tmp_path, first_seen=t("2026-11-01T12:00:00"))
+    assert h.prover.update("XAUUSDm", "H1", _xau()) is None
+    # A 24/7 schedule has no breaks at all.
+    full_week = [{"weekday": d, "start": 0, "end": 86400} for d in range(7)]
+    (tmp_path / "btc").mkdir()
+    btc = Harness(tmp_path / "btc", {"BTCUSDm": _schedule("BTCUSDm", full_week, "rev-btc")})
+    bars = synthetic_bars(full_week, "H1", t("2026-09-01T00:00:00"), NOW)
+    assert btc.prover.update("BTCUSDm", "H1", bars) is None
+
+
+def test_records_from_disk_need_confirmation_after_restart(tmp_path):
+    h = Harness(tmp_path)
+    h.prover.update("XAUUSDm", "H1", _xau())
+    restarted = RetroWindowStore(tmp_path / "retro.json")
+    h.provider.retro_store = restarted
+    assert h.classify("2026-11-10T21:00:00", "2026-11-10T23:00:00").state == "unknown"
+    h.prover.retro_store = restarted
+    h.prover.update("XAUUSDm", "H1", _xau())  # unchanged bars: confirmed, not rewritten
+    assert h.classify("2026-11-10T21:00:00", "2026-11-10T23:00:00").state == "closed"
+
+
+def test_a_removal_that_cannot_be_saved_does_not_return_after_restart(tmp_path):
+    h = Harness(tmp_path)
+    h.prover.update("XAUUSDm", "H1", _xau())
+
+    def failing_save(data):
+        raise OSError("disk full")
+    h.retro._save = failing_save
+    assert h.prover.update("XAUUSDm", "H1", _xau(extra=[t("2026-12-10T22:00:00")])) is None
+    assert h.classify("2026-11-10T21:00:00", "2026-11-10T23:00:00").state == "unknown"
+    # The stale record is still on disk, but a new process does not use it.
+    restarted = RetroWindowStore(tmp_path / "retro.json")
+    assert restarted.get(SERVER, "XAUUSDm", "H1", "rev-winter", unconfirmed=True) is not None
+    h.provider.retro_store = restarted
+    assert h.classify("2026-11-10T21:00:00", "2026-11-10T23:00:00").state == "unknown"
+    assert h.classify("2026-11-06T00:00:00", "2026-11-08T00:00:00", "D1").state == "unknown"

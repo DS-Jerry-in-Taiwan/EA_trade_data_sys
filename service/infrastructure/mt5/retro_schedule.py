@@ -27,10 +27,16 @@ A retroactive window ``[B, F)`` for revision ``R`` of one series
 
 The walk goes back from ``F`` one week at a time and stops at the first week
 that fails, or at the cap. ``B`` is the start of the last fully matching week.
+A week (also the partial week at the cap) with no break to witness fails:
+without break evidence nothing shows which schedule held.
 
-The proof is bound to a digest of the checked bars. The history worker
-recomputes it whenever the bars change; a failed recomputation removes the
-record. D1 has no intraday shape and uses the H1 window of the same symbol.
+The proof is bound to a digest of every bar it reads, including break-edge
+bars just before the cap and just after the anchor. The history worker
+recomputes it whenever those bars change; any failed recomputation removes
+the record. A record read from disk is used only after the prover has
+confirmed it in this process, so a removal that could not be saved never
+comes back after a restart. D1 has no intraday shape and uses the H1 window
+of the same symbol.
 """
 from __future__ import annotations
 
@@ -156,6 +162,19 @@ def merged_sessions(lower: datetime, upper: datetime, sessions, zone) -> list[tu
     return [(start, end) for start, end in merged]
 
 
+def evidence_range(step: int, sessions: list[tuple[int, int]], anchor: int, cap: int) -> tuple[int, int]:
+    """``[lower, upper)`` of every bar time that :func:`prove_window` reads.
+
+    Edge bars of a break that starts inside ``[cap, anchor)`` can lie one
+    bar before ``cap`` or after ``anchor`` (a weekend reopen).
+    """
+    upper = anchor
+    for (_, close), (reopen, _) in zip(sessions, sessions[1:]):
+        if cap <= close < anchor:
+            upper = max(upper, (reopen // step) * step + step)
+    return cap - step, upper
+
+
 def prove_window(times, step: int, sessions: list[tuple[int, int]], anchor: int, cap: int) -> dict:
     """Walk back week by week from ``anchor``; return the proven window.
 
@@ -209,7 +228,9 @@ def prove_window(times, step: int, sessions: list[tuple[int, int]], anchor: int,
         failed += [t for t in holes if lower <= t < upper]
         week_breaks = [(t, exact) for t, exact in breaks if lower <= t < upper]
         exact = sum(1 for _, ok in week_breaks if ok)
-        if week_breaks and exact * 2 <= len(week_breaks):
+        if not week_breaks:
+            failed.append(lower)  # no break evidence: the shape proves nothing
+        elif exact * 2 <= len(week_breaks):
             failed += [t for t, ok in week_breaks if not ok]
         if failed:
             mismatch = max(failed)
@@ -251,6 +272,8 @@ class RetroWindowStore:
         self.path = Path(path)
         self._lock = threading.Lock()
         self._data = self._load()
+        # (key, revision, proof_id) re-checked by the prover in this process.
+        self._confirmed: set[tuple[str, str, str]] = set()
 
     @staticmethod
     def key(server: str, symbol: str, timeframe: str) -> str:
@@ -280,15 +303,28 @@ class RetroWindowStore:
                 pass
             raise
 
-    def get(self, server: str, symbol: str, timeframe: str, revision: str) -> dict | None:
+    def get(self, server: str, symbol: str, timeframe: str, revision: str, *,
+            unconfirmed: bool = False) -> dict | None:
+        """The record of ``revision``. Classification reads only records the
+        prover confirmed in this process; the prover itself may read any."""
+        key = self.key(server, symbol, timeframe)
         with self._lock:
-            for record in reversed(self._data.get(self.key(server, symbol, timeframe), [])):
+            for record in reversed(self._data.get(key, [])):
                 if record.get("revision") == revision:
-                    return dict(record)
+                    if unconfirmed or (key, revision, record.get("proof_id")) in self._confirmed:
+                        return dict(record)
+                    return None
         return None
+
+    def confirm(self, server: str, symbol: str, timeframe: str, record: Mapping) -> None:
+        with self._lock:
+            self._confirmed.add((self.key(server, symbol, timeframe), record.get("revision"),
+                                 record.get("proof_id")))
 
     def _replace(self, key: str, revision: str, record: dict | None) -> bool:
         with self._lock:
+            self._confirmed = {item for item in self._confirmed
+                               if not (item[0] == key and item[1] == revision)}
             records = [r for r in self._data.get(key, []) if r.get("revision") != revision]
             if record is not None:
                 records.append(record)
@@ -302,15 +338,19 @@ class RetroWindowStore:
             try:
                 self._save(changed)
             except OSError:
-                # Keep memory equal to disk; drop the series' record of this
-                # revision so nothing unproven survives.
+                # Drop this revision's record from memory. The file may still
+                # hold it, but a record read from disk is used only after the
+                # prover confirms it again (see ``get``).
                 self._data[key] = [r for r in self._data.get(key, []) if r.get("revision") != revision]
                 return False
             self._data = changed
             return True
 
     def put(self, server: str, symbol: str, timeframe: str, record: dict) -> bool:
-        return self._replace(self.key(server, symbol, timeframe), record["revision"], dict(record))
+        if not self._replace(self.key(server, symbol, timeframe), record["revision"], dict(record)):
+            return False
+        self.confirm(server, symbol, timeframe, record)
+        return True
 
     def remove(self, server: str, symbol: str, timeframe: str, revision: str) -> None:
         self._replace(self.key(server, symbol, timeframe), revision, None)
@@ -385,7 +425,9 @@ class RetroWindowProver:
             return None
         try:
             return self._update(server, symbol, timeframe, revision, ZoneInfo(tz_name), sessions, step, frame)
-        except (ZoneInfoNotFoundError, KeyError, TypeError, ValueError):
+        except BaseException:
+            # Any failure (I/O, a damaged store, bad data) invalidates the
+            # proof before gap classification runs on the new bars.
             self.retro_store.remove(server, symbol, timeframe, revision)
             raise
 
@@ -397,16 +439,19 @@ class RetroWindowProver:
             self.retro_store.remove(server, symbol, timeframe, revision)
             return None
         anchor_s, cap_s = _epoch(anchor), _epoch(cap)
-        scan_digest = bars_digest(frame, cap_s, anchor_s)
+        sessions_utc = merged_sessions(cap - timedelta(days=1), anchor + timedelta(days=7), sessions, zone)
+        scan_lower, scan_upper = evidence_range(step, sessions_utc, anchor_s, cap_s)
+        scan_digest = bars_digest(frame, scan_lower, scan_upper)
         change_point = {"source": "iana-tzdata", "version": version,
                         "zone": CHANGE_POINT_ZONE, "at": _iso(cap)}
-        existing = self.retro_store.get(server, symbol, timeframe, revision)
+        existing = self.retro_store.get(server, symbol, timeframe, revision, unconfirmed=True)
         if (existing is not None and usable_record(existing, revision, anchor) is not None
                 and existing.get("change_point") == change_point
                 and existing["proof"].get("scan_digest") == scan_digest):
+            self.retro_store.confirm(server, symbol, timeframe, existing)
             return existing
         times = _frame_times(frame)
-        result = prove_window(times, step, merged_sessions(cap, anchor, sessions, zone), anchor_s, cap_s)
+        result = prove_window(times, step, sessions_utc, anchor_s, cap_s)
         if result["valid_from"] is None:
             self.retro_store.remove(server, symbol, timeframe, revision)
             return None
@@ -420,7 +465,7 @@ class RetroWindowProver:
                 "weeks": result["weeks"],
                 "first_mismatch": (_iso(_from_epoch(result["first_mismatch"]))
                                    if result["first_mismatch"] is not None else None),
-                "bars_digest": bars_digest(frame, result["valid_from"], anchor_s),
+                "bars_digest": bars_digest(frame, result["valid_from"] - step, scan_upper),
                 "scan_digest": scan_digest,
             },
             "created_at": _iso(self.clock()),
@@ -437,6 +482,7 @@ __all__ = [
     "RetroWindowProver",
     "RetroWindowStore",
     "bars_digest",
+    "evidence_range",
     "latest_transition",
     "merged_sessions",
     "prove_window",
