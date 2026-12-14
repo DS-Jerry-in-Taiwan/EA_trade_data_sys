@@ -43,5 +43,15 @@ class MT5SessionCalendarAdapter:
                 if isinstance(result, dict): return CalendarObservation(**result)
             except Exception: pass
         return self._unknown.classify_gap(symbol, start, end, timeframe)
+    def current_session(self, symbol: str, at: datetime | None = None):
+        """Current session evidence from the provider, or ``None`` when absent."""
+        current = getattr(self.session_provider, "current_session", None)
+        if not callable(current):
+            return None
+        try:
+            result = current(self._broker_symbol(symbol), at)
+        except Exception:
+            return None
+        return result if isinstance(result, CalendarObservation) else None
 
 __all__ = ["MT5SessionCalendarAdapter"]

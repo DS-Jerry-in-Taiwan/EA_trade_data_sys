@@ -28,5 +28,24 @@ class CalendarEvidenceComposer:
         if mt5.state != broker.state:
             return CalendarObservation(state="unknown", effective_from=start, effective_until=end, source=source, revision=revision, reason="calendar evidence conflict")
         return CalendarObservation(state=mt5.state, effective_from=start, effective_until=end, source=source, revision=revision, reason=f"{mt5.reason}; {broker.reason}")
+    def current_session(self, symbol: str, at: datetime | None = None) -> CalendarObservation | None:
+        """Positive session evidence for a series without gaps.
+
+        Only the MT5 schedule can answer, and only when no broker calendar is
+        configured. A configured broker calendar has no current-session
+        answer, so the result stays absent (fail-closed).
+        """
+        if not isinstance(self.broker_calendar, UnconfiguredCalendar):
+            return None
+        current = getattr(self.mt5_sessions, "current_session", None)
+        if not callable(current):
+            return None
+        mt5 = current(symbol, at)
+        if not isinstance(mt5, CalendarObservation) or mt5.state == "unknown":
+            return None
+        return CalendarObservation(
+            state=mt5.state, effective_from=mt5.effective_from, effective_until=mt5.effective_until,
+            source=f"{mt5.source}+broker:unconfigured", revision=f"{mt5.revision}+none", reason=mt5.reason,
+        )
 
 __all__ = ["CalendarEvidenceComposer"]

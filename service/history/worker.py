@@ -898,6 +898,26 @@ class HistoryService:
                             if windows:
                                 details['effective_from'] = min(item[0] for item in windows)
                                 details['effective_until'] = max(item[1] for item in windows)
+                        elif not details['gaps']:
+                            # Issue 179: a gap-free series has no gap evidence.
+                            # Record the schedule in use and the current session
+                            # state instead, so readiness rests on a named source.
+                            # Any failure leaves both fields ``unknown``.
+                            current = getattr(self.calendar_adapter, 'current_session', None)
+                            try:
+                                observation = current(symbol) if callable(current) else None
+                            except Exception:
+                                observation = None
+                            if isinstance(observation, CalendarObservation) and observation.state != 'unknown':
+                                details['calendar_revision'] = observation.revision
+                                details['session_state'] = observation.state
+                                details['calendar_session'] = {
+                                    'state': observation.state,
+                                    'reason': observation.reason,
+                                    'source': observation.source,
+                                    'revision': observation.revision,
+                                    'observed_at': observation.effective_from.isoformat().replace('+00:00', 'Z'),
+                                }
                     if details_version is not None:
                         details.update({
                             'provenance_id': self.provenance_id,
