@@ -5,7 +5,9 @@ import os
 from flask import Blueprint, jsonify, request, send_file
 
 from service.gateway.websocket import public_tick
-from service.contracts.history_session_metadata import MetadataContractError, validate_history_session_metadata
+from service.contracts.history_session_metadata import (
+    MetadataContractError, series_readiness, validate_history_session_metadata,
+)
 from service.trade_query.contracts import TradeQueryError
 
 
@@ -144,6 +146,10 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                     "ready": session_state == "ready",
                     "generation": history["session_generation"],
                 },
+                # Issue 189: per-series readiness. The aggregate ``ready``
+                # below is unchanged; a client may use one clean series while
+                # another series still has unknown gaps.
+                **series_readiness(history, payload.get("fresh") is True),
             }
             try:
                 validate_history_session_metadata(envelope)
