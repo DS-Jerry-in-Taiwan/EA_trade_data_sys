@@ -32,7 +32,7 @@ depends on it is `unknown`, and `current_session` gives no answer:
 - an interval is empty or reversed, or lies outside `coverage`;
 - two intervals of one symbol overlap;
 - an entry has no `evidence`, no `approved_by` or no `approved_at`;
-- a notice copy is missing, is outside this folder, or does not match
+- a notice copy is missing, is not a file inside `notices/`, or does not match
   `copy_sha256`;
 - `coverage.until` is more than 60 days ahead;
 - the `server` is not the server of the MT5 schedule.
