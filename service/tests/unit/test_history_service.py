@@ -1176,3 +1176,83 @@ def test_status_publication_failure_does_not_stop_history_worker(tmp_path, monke
     )
     assert service._publish_status('degraded') is None
     service._executor.shutdown(wait=False)
+
+
+def test_worker_status_gives_clean_series_ready_while_other_has_unknown_gap(tmp_path):
+    """Issue 189: worker status through the gateway gives per-series readiness."""
+    from flask import Flask
+    from service.gateway.routes.market_data import create_blueprint
+    from service.infrastructure.mt5.calendar import UnconfiguredCalendar
+    from service.infrastructure.mt5.calendar_composer import CalendarEvidenceComposer
+    from service.infrastructure.mt5.mt5_session_calendar import MT5SessionCalendarAdapter
+    from service.infrastructure.mt5.quote_session_calendar import (
+        QuoteScheduleSessionProvider, QuoteScheduleWindowStore,
+    )
+
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)  # Wed, in session
+    # BTC: the 21:00 -> 23:00 gap is before the first schedule observation,
+    # so it stays ``unknown``. ETH has no gap.
+    rates = {
+        'broker-BTC': [_bar('2026-12-08T19:00:00Z'), _bar('2026-12-08T20:00:00Z'),
+                       _bar('2026-12-08T21:00:00Z'), _bar('2026-12-08T23:00:00Z'),
+                       _bar('2026-12-09T00:00:00Z')],
+        'broker-ETH': [_bar('2026-12-09T07:00:00Z'), _bar('2026-12-09T08:00:00Z'),
+                       _bar('2026-12-09T09:00:00Z')],
+    }
+
+    class PerSymbolMT5(FakeMT5):
+        def copy_rates_from_pos(self, symbol, timeframe, position, count):
+            self.requests.append((symbol, timeframe, position, count))
+            return rates[symbol][position:position + count]
+
+        def copy_rates_range(self, symbol, timeframe, start, end):
+            return [row for row in rates[symbol]
+                    if start.timestamp() <= row['time'] <= end.timestamp()]
+
+    sessions = [{'weekday': d, 'start': s, 'end': e} for d in range(5)
+                for s, e in ((0, 79080), (82800, 86400))]
+    schedule = {'state': 'known', 'server': 'Demo', 'timezone': 'UTC',
+                'sessions': sessions, 'revision': 'rev-1', 'reason': 'test'}
+    provider = QuoteScheduleSessionProvider(
+        lambda symbol: schedule, QuoteScheduleWindowStore(tmp_path / 'windows.json'),
+        clock=lambda: now, fetch_ttl_seconds=0,
+    )
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['H1'], minimum_bars={'H1': 2})
+    data = yaml.safe_load(config.read_text(encoding='utf-8'))
+    data['history_service']['symbols'].append({'name': 'ETH', 'timeframes': ['H1']})
+    config.write_text(yaml.safe_dump(data), encoding='utf-8')
+    client = FakeMT5Client([])
+    client.mt5 = PerSymbolMT5([])
+    worker = HistoryService(
+        config_path=config, mt5_client=client,
+        calendar_adapter=CalendarEvidenceComposer(
+            MT5SessionCalendarAdapter(session_provider=provider), UnconfiguredCalendar()),
+    )
+
+    worker.fetch_incremental(now=now)
+
+    sync = worker.get_sync_status()
+    assert [gap['classification'] for gap in sync['BTC:H1']['gaps']] == ['unknown']
+    assert sync['ETH:H1']['gaps'] == []
+    app = Flask(__name__)
+    payload = {'state': 'degraded', 'fresh': True, 'cache_readiness': sync}
+    app.register_blueprint(create_blueprint(
+        SimpleNamespace(get=lambda _: None, is_fresh=lambda *_: False), 30,
+        SimpleNamespace(get_rates=lambda *args, **kwargs: {}),
+        SimpleNamespace(get_symbols=lambda _: []), [], '/missing',
+        history_status_reader=lambda *_: payload,
+        history_status_path='status.json', history_status_max_age=30,
+    ))
+    with app.test_client() as http:
+        body = http.get('/api/v1/rates/status').get_json()
+
+    assert body['ready'] is False  # aggregate unchanged: BTC has an unknown gap
+    eth = body['history_sessions']['ETH:H1']
+    assert eth['ready'] is True and eth['ready_reasons'] == []
+    assert (eth['verified_from'], eth['verified_until']) == (
+        '2026-12-09T07:00:00Z', '2026-12-09T09:00:00Z')
+    btc = body['history_sessions']['BTC:H1']
+    assert btc['ready'] is True
+    assert (btc['verified_from'], btc['verified_until']) == (
+        '2026-12-08T23:00:00Z', '2026-12-09T00:00:00Z')

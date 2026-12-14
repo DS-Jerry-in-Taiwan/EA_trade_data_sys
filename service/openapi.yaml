@@ -458,6 +458,37 @@ components:
           $ref: '#/components/schemas/HistoryMetadata'
         session:
           $ref: '#/components/schemas/SessionMetadata'
+        ready:
+          type: boolean
+          description: >-
+            Per-series readiness (issue 189). True only when the heartbeat is
+            fresh, history.state is ready, history.session_state is open or
+            closed, history.calendar_revision is known, and the series has a
+            verified range. It does not require an open session. The
+            top-level HistoryStatus.ready stays the strict aggregate over
+            every series.
+        ready_reasons:
+          type: array
+          description: Empty when ready is true. Otherwise every reason that applies.
+          items:
+            type: string
+            enum: [heartbeat_stale, state_not_ready, session_state_unknown,
+                   calendar_revision_unknown, no_verified_range]
+        verified_from:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            UTC start of the longest range at the end of the series where every
+            gap is expected_session_break. It is the first bar after the last
+            gap with another classification, else history.effective_from.
+            Null when the series has no verified range. Request bars only
+            inside [verified_from, verified_until].
+        verified_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: UTC time of the last published bar (history.effective_until), or null.
     HistoryStatus:
       type: object
       additionalProperties: false

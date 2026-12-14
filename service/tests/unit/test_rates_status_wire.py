@@ -204,3 +204,83 @@ def test_rates_status_stays_not_ready_without_full_evidence(readiness):
     with _app_with_readiness(readiness).test_client() as client:
         response = client.get("/api/v1/rates/status")
     assert response.get_json()["ready"] is False
+
+
+def _unknown_gap(start="2026-12-08T21:00:00Z", end="2026-12-08T23:00:00Z"):
+    return {"start": start, "end": end, "session_close": None,
+            "session_reopen": None, "classification": "unknown"}
+
+
+def test_clean_series_is_ready_while_another_series_has_unknown_gaps():
+    """Issue 189: one unknown gap blocks the aggregate, not the clean series."""
+    readiness = {
+        "BTC:H1": _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
+                                 effective_until="2026-12-09T00:00:00+00:00"),
+        # The unknown gap ends at the last bar, so no verified range is left.
+        "XAUUSDm:H1": _gap_free_item(
+            logical_symbol="XAUUSDm", source_symbol="XAUUSDm",
+            effective_from="2026-12-08T19:00:00+00:00",
+            effective_until="2026-12-08T23:00:00+00:00", gaps=[_unknown_gap()]),
+    }
+    with _app_with_readiness(readiness).test_client() as client:
+        body = client.get("/api/v1/rates/status").get_json()
+    assert body["ready"] is False
+    clean = body["history_sessions"]["BTC:H1"]
+    assert clean["ready"] is True and clean["ready_reasons"] == []
+    assert (clean["verified_from"], clean["verified_until"]) == (
+        "2026-12-08T19:00:00Z", "2026-12-09T00:00:00Z")
+    blocked = body["history_sessions"]["XAUUSDm:H1"]
+    assert blocked["ready"] is False
+    assert blocked["ready_reasons"] == ["no_verified_range"]
+    assert blocked["verified_from"] is None and blocked["verified_until"] is None
+    # ``history`` is the same map as ``history_sessions``.
+    assert body["history"] == body["history_sessions"]
+
+
+def test_verified_from_moves_past_last_unknown_gap_on_the_wire():
+    item = _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
+                          effective_until="2026-12-09T02:00:00+00:00",
+                          gaps=[_unknown_gap()])
+    with _app_with_readiness({"BTC:H1": item}).test_client() as client:
+        body = client.get("/api/v1/rates/status").get_json()
+    entry = body["history_sessions"]["BTC:H1"]
+    assert body["ready"] is False  # aggregate stays strict
+    assert entry["ready"] is True
+    assert (entry["verified_from"], entry["verified_until"]) == (
+        "2026-12-08T23:00:00Z", "2026-12-09T02:00:00Z")
+
+
+@pytest.mark.parametrize("overrides,reasons", [
+    ({"session_state": "unknown"}, ["session_state_unknown"]),
+    ({"calendar_revision": "unknown"}, ["calendar_revision_unknown"]),
+    ({"state": "insufficient"}, ["state_not_ready"]),
+])
+def test_per_series_ready_fails_closed_on_the_wire(overrides, reasons):
+    item = _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
+                          effective_until="2026-12-09T00:00:00+00:00", **overrides)
+    with _app_with_readiness({"BTC:H1": item}).test_client() as client:
+        entry = client.get("/api/v1/rates/status").get_json()["history_sessions"]["BTC:H1"]
+    assert entry["ready"] is False and entry["ready_reasons"] == reasons
+
+
+def test_per_series_ready_requires_fresh_heartbeat():
+    payload = {"state": "healthy", "fresh": False, "cache_readiness": {
+        "BTC:H1": _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
+                                 effective_until="2026-12-09T00:00:00+00:00")}}
+    with _client_for(payload) as client:
+        entry = client.get("/api/v1/rates/status").get_json()["history_sessions"]["BTC:H1"]
+    assert entry["ready"] is False and entry["ready_reasons"] == ["heartbeat_stale"]
+
+
+def test_history_session_entry_keys_are_declared_in_openapi():
+    """HistorySessionMetadata has additionalProperties: false."""
+    from pathlib import Path
+    import yaml
+
+    spec = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "openapi.yaml").read_text(encoding="utf-8")
+    )
+    declared = set(spec["components"]["schemas"]["HistorySessionMetadata"]["properties"])
+    with _app_with_readiness({"BTC:H1": _gap_free_item()}).test_client() as client:
+        entry = client.get("/api/v1/rates/status").get_json()["history_sessions"]["BTC:H1"]
+    assert set(entry) == declared

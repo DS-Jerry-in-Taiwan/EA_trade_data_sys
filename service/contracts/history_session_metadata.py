@@ -8,6 +8,7 @@ callers must treat that error as unavailable metadata.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
 
 
 class MetadataContractError(ValueError):
@@ -15,6 +16,16 @@ class MetadataContractError(ValueError):
 
 
 _ROOT = {"schema_version", "history", "session"}
+# Issue 189: optional per-series readiness, computed by the gateway from the
+# history fields. Old clients only read ``history`` and ``session``.
+_READINESS = {"ready", "ready_reasons", "verified_from", "verified_until"}
+READY_REASONS = (
+    "heartbeat_stale",
+    "state_not_ready",
+    "session_state_unknown",
+    "calendar_revision_unknown",
+    "no_verified_range",
+)
 _HISTORY_REQUIRED = {
     "state", "logical_symbol", "source_symbol", "timeframe", "bars", "minimum_bars",
     "source_exhausted", "session_generation", "session_state", "provenance_id",
@@ -44,7 +55,10 @@ def validate_history_session_metadata(payload: Mapping) -> dict:
     and raw broker account objects remain outside this boundary. ``dict``
     copies prevent callers mutating the object after validation.
     """
-    _object(payload, _ROOT, _ROOT, "metadata")
+    _object(payload, _ROOT, _ROOT | _READINESS, "metadata")
+    readiness = set(payload) & _READINESS
+    if readiness and readiness != _READINESS:
+        raise MetadataContractError("incomplete series readiness")
     if payload["schema_version"] != 1 or isinstance(payload["schema_version"], bool):
         raise MetadataContractError("unsupported metadata schema version")
     history = payload["history"]
@@ -107,7 +121,107 @@ def validate_history_session_metadata(payload: Mapping) -> dict:
         raise MetadataContractError("ready session must be marked ready")
     if session["state"] != "ready" and session["ready"]:
         raise MetadataContractError("non-ready session cannot be marked ready")
-    return {"schema_version": 1, "history": dict(history), "session": dict(session)}
+    result = {"schema_version": 1, "history": dict(history), "session": dict(session)}
+    if readiness:
+        _validate_readiness(payload)
+        result.update({key: payload[key] for key in _READINESS})
+        result["ready_reasons"] = list(payload["ready_reasons"])
+    return result
 
 
-__all__ = ["MetadataContractError", "validate_history_session_metadata"]
+def _validate_readiness(payload: Mapping) -> None:
+    ready = payload["ready"]
+    reasons = payload["ready_reasons"]
+    if not isinstance(ready, bool):
+        raise MetadataContractError("invalid series ready")
+    if (not isinstance(reasons, list) or any(item not in READY_REASONS for item in reasons)
+            or len(set(reasons)) != len(reasons)):
+        raise MetadataContractError("invalid series ready_reasons")
+    if ready == bool(reasons):
+        raise MetadataContractError("series ready disagrees with ready_reasons")
+    bounds = (payload["verified_from"], payload["verified_until"])
+    if (bounds[0] is None) != (bounds[1] is None):
+        raise MetadataContractError("incomplete verified range")
+    if bounds[0] is None:
+        if ready:
+            raise MetadataContractError("ready series needs a verified range")
+        return
+    try:
+        start, end = (_utc(value) for value in bounds)
+    except (TypeError, ValueError) as exc:
+        raise MetadataContractError("invalid verified range") from exc
+    if start >= end:
+        raise MetadataContractError("invalid verified range")
+
+
+def _utc(value) -> datetime:
+    if not isinstance(value, str):
+        raise TypeError("timestamp must be a string")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return parsed.astimezone(timezone.utc)
+
+
+def _wire(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def verified_range(history: Mapping) -> tuple[str | None, str | None]:
+    """Return the longest tail of the series where every gap is expected.
+
+    The range starts at the first bar after the last gap that is not an
+    ``expected_session_break`` (or at ``effective_from`` when there is no
+    such gap) and ends at ``effective_until``. Any missing or malformed
+    timestamp, or a range with fewer than two bars, gives ``(None, None)``:
+    fail closed.
+    """
+    try:
+        start = _utc(history.get("effective_from"))
+        end = _utc(history.get("effective_until"))
+        for gap in history.get("gaps") or ():
+            if gap.get("classification") == "expected_session_break":
+                continue
+            gap_end = _utc(gap.get("end"))
+            if gap_end > start:
+                start = gap_end
+    except (AttributeError, TypeError, ValueError):
+        return None, None
+    if start >= end:
+        # One bar (or none) after the last unverified gap is not a range.
+        return None, None
+    return _wire(start), _wire(end)
+
+
+def series_readiness(history: Mapping, fresh: bool) -> dict:
+    """Return the per-series readiness fields (issue 189).
+
+    ``ready`` is true only when the heartbeat is fresh, the cache state is
+    ``ready``, ``session_state`` and ``calendar_revision`` are known, and the
+    series has a verified range. It does not require an open session.
+    """
+    verified_from, verified_until = verified_range(history)
+    reasons = []
+    if fresh is not True:
+        reasons.append("heartbeat_stale")
+    if history.get("state") != "ready":
+        reasons.append("state_not_ready")
+    if history.get("session_state") not in {"open", "closed"}:
+        reasons.append("session_state_unknown")
+    revision = history.get("calendar_revision")
+    if not isinstance(revision, str) or not revision.strip() or revision == "unknown":
+        reasons.append("calendar_revision_unknown")
+    if verified_from is None:
+        reasons.append("no_verified_range")
+    return {
+        "ready": not reasons,
+        "ready_reasons": reasons,
+        "verified_from": verified_from,
+        "verified_until": verified_until,
+    }
+
+
+__all__ = [
+    "MetadataContractError", "READY_REASONS", "series_readiness",
+    "validate_history_session_metadata", "verified_range",
+]
