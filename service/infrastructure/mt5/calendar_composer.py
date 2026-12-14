@@ -18,7 +18,10 @@ class CalendarEvidenceComposer:
             # answers ``unknown`` or disagrees below stays fail-closed.
             return CalendarObservation(
                 state=mt5.state, effective_from=start, effective_until=end,
-                source=f"{mt5.source}+broker:unconfigured", revision=f"{mt5.revision}+none",
+                source=f"{mt5.source}+broker:unconfigured",
+                # Issue 183: no MT5 revision means no calendar revision. A
+                # suffixed "unknown+none" would pass "!= unknown" checks.
+                revision="unknown" if mt5.revision == "unknown" else f"{mt5.revision}+none",
                 reason=mt5.reason if mt5.state != "unknown" else f"calendar evidence incomplete: {mt5.reason}",
             )
         broker = self.broker_calendar.classify_gap(symbol, start, end, timeframe)
