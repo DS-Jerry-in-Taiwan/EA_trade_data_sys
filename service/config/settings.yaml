@@ -25,12 +25,24 @@ tick_service:
 history_service:
   enabled: true
   status_path: /run/trade-data/history-status.json
+  # Issue 188: M5/M15/H1 hold at least 90 calendar days for every symbol.
+  # minimum_bars = 100 days x bars per calendar day of a 7-day market
+  #              = 90 days + 11% margin (BTCUSDm trades 7 days a week).
+  #   M5: 100 x 288 = 28800   M15: 100 x 96 = 9600   H1: 100 x 24 = 2400
+  # FX/XAU trade 5 days a week (~5/7 of the bars per calendar day), so the
+  # same count spans about 140 calendar days for them. D1 is unchanged.
+  # MT5 terminal MaxBars is 100000, above every value here.
   minimum_bars:
-    M5: 500
-    M15: 200
-    H1: 500
+    M5: 28800
+    M15: 9600
+    H1: 2400
     D1: 200
   fetch_margin_bars: 20
+  # One MT5 page per 5000 bars: a full M5 read is 6 pages, not 58.
+  fetch_page_size: 5000
+  # A cycle reads only the new bars (+ fetch_margin_bars) while the published
+  # cache holds the full depth; the full depth is read again after this time.
+  full_refresh_interval_seconds: 3600
   symbols:
   - name: XAUUSDm
     timeframes:
