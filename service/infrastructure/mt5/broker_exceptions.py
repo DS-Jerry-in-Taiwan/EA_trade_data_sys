@@ -41,6 +41,8 @@ SCHEMA_VERSION = 1
 MAX_COVERAGE_AHEAD = timedelta(days=60)
 EXCEPTION_KINDS = frozenset({"closure", "early_close", "late_open"})
 DEFAULT_RELATIVE_PATH = "calendar/broker-exceptions.yaml"
+# Saved notice copies must live here, next to the exceptions file.
+NOTICES_DIR = "notices"
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -157,7 +159,7 @@ def _approval(entry, where):
 
 def _notice(item, where, base_dir: Path):
     _keys(item, _NOTICE_KEYS, _NOTICE_KEYS, where)
-    if item["type"] != "broker_notice":
+    if not isinstance(item["type"], str) or item["type"] != "broker_notice":
         _fail(f"{where}.type must be broker_notice")
     _text(item["ref"], f"{where}.ref")
     _date(item["captured_at"], f"{where}.captured_at")
@@ -165,10 +167,12 @@ def _notice(item, where, base_dir: Path):
     expected = item["copy_sha256"]
     if not isinstance(expected, str) or not _SHA256.match(expected):
         _fail(f"{where}.copy_sha256 must be 64 lowercase hex characters")
-    root = base_dir.resolve()
-    copy = (root / relative).resolve()
-    if Path(relative).is_absolute() or root not in copy.parents:
-        _fail(f"{where}.copy must be a path inside {root}")
+    # Only files under notices/ count as saved notices; the exceptions file
+    # itself or another sibling must never stand in for a notice.
+    root = (base_dir / NOTICES_DIR).resolve()
+    copy = (base_dir / relative).resolve()
+    if Path(relative).is_absolute() or root not in copy.parents or not copy.is_file():
+        _fail(f"{where}.copy must be a file inside {NOTICES_DIR}/")
     try:
         digest = hashlib.sha256(copy.read_bytes()).hexdigest()
     except OSError:
@@ -182,7 +186,7 @@ def _exception(entry, where, base_dir: Path) -> BrokerException:
     entry_id = entry["id"]
     if not isinstance(entry_id, str) or not _ID.match(entry_id):
         _fail(f"{where}.id must match {_ID.pattern}")
-    if entry["kind"] not in EXCEPTION_KINDS:
+    if not isinstance(entry["kind"], str) or entry["kind"] not in EXCEPTION_KINDS:
         _fail(f"{where}.kind must be one of {sorted(EXCEPTION_KINDS)}")
     closed_from = _instant(entry["closed_from"], f"{where}.closed_from")
     closed_until = _instant(entry["closed_until"], f"{where}.closed_until")
@@ -207,7 +211,7 @@ def _derived(entry, where):
     _keys(entry, _DERIVED_KEYS, _DERIVED_REQUIRED, where)
     if not isinstance(entry["id"], str) or not _ID.match(entry["id"]):
         _fail(f"{where}.id must match {_ID.pattern}")
-    if entry["kind"] != "derived_revision":
+    if not isinstance(entry["kind"], str) or entry["kind"] != "derived_revision":
         _fail(f"{where}.kind must be derived_revision")
     _symbols(entry["symbols"], f"{where}.symbols")
     _text(entry["base_revision"], f"{where}.base_revision")
@@ -243,7 +247,20 @@ class _Parsed:
 
 
 def parse_exceptions(content: bytes, base_dir: Path) -> _Parsed:
-    """Parse and validate the file content. Raise on any defect."""
+    """Parse and validate the file content. Raise on any defect.
+
+    Every defect raises :class:`BrokerExceptionsError`, so callers fail
+    closed. A type error from an unexpected YAML shape is converted too.
+    """
+    try:
+        return _parse(content, base_dir)
+    except BrokerExceptionsError:
+        raise
+    except (TypeError, ValueError, AttributeError, KeyError) as exc:
+        raise BrokerExceptionsError(f"file has an invalid shape: {exc}") from exc
+
+
+def _parse(content: bytes, base_dir: Path) -> _Parsed:
     try:
         raw = yaml.load(content.decode("utf-8"), Loader=_StringLoader)  # noqa: S506 - safe subclass
     except (UnicodeDecodeError, yaml.YAMLError) as exc:

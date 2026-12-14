@@ -232,6 +232,9 @@ def _invalid_documents():
     yield "observation evidence", _document(_entry(evidence=[_notice(type="observed_bar_shape")]))
     yield "notice digest", _document(_entry(evidence=[_notice(copy_sha256="0" * 64)]))
     yield "notice outside folder", _document(_entry(evidence=[_notice(copy="../secret.txt")]))
+    yield "list kind", _document(_entry(kind=["closure"]))
+    yield "mapping kind", _document(_entry(kind={"closure": True}))
+    yield "list notice type", _document(_entry(evidence=[_notice(type=["broker_notice"])]))
     yield "notice missing", _document(_entry(evidence=[_notice(copy="notices/missing.txt")]))
     yield "coverage too far ahead", _document(coverage={"from": "2026-12-14", "until": "2027-03-31"})
     yield "timezone", _document(timezone="Europe/Athens")
@@ -368,3 +371,23 @@ def test_source_without_issue_191_options_fails_closed(tmp_path, clock):
     plain = MT5SessionCalendarAdapter(session_provider=lambda symbol, start, end, timeframe: None)
     assert plain.classify_gap("XAUUSDm", t("2026-12-22T21:00:00"), t("2026-12-22T23:00:00"), "H1",
                               expected_server=SERVER).state == "unknown"
+
+
+def test_notice_copy_must_be_inside_the_notices_folder(tmp_path, clock):
+    """A sibling file (for example the exceptions file itself) is not a notice."""
+    for index, copy_path in enumerate(("sibling.txt", "notices/../sibling.txt",
+                                       "broker-exceptions.yaml", "notices")):
+        case = tmp_path / f"case{index}"
+        case.mkdir()
+        (case / "sibling.txt").write_bytes(NOTICE)
+        composer, _ = _composer(case, clock, _document(_entry(evidence=[_notice(copy=copy_path)])))
+        assert composer.broker_calendar.server is None, copy_path
+        assert "inside notices/" in composer.broker_calendar.error, copy_path
+
+
+@pytest.mark.parametrize("kind", [["closure"], {"closure": True}, 7])
+def test_non_string_kind_fails_closed_instead_of_raising(tmp_path, clock, kind):
+    composer, _ = _composer(tmp_path, clock, _document(_entry(kind=kind)))
+    result = composer.classify_gap("XAUUSDm", t("2026-12-22T21:00:00"), t("2026-12-22T23:00:00"), "H1")
+    assert (result.state, result.revision) == ("unknown", "unknown")
+    assert "kind" in composer.broker_calendar.error
