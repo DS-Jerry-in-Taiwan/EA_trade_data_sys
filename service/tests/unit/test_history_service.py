@@ -1256,3 +1256,28 @@ def test_worker_status_gives_clean_series_ready_while_other_has_unknown_gap(tmp_
     assert btc['ready'] is True
     assert (btc['verified_from'], btc['verified_until']) == (
         '2026-12-08T23:00:00Z', '2026-12-09T00:00:00Z')
+
+
+def test_retro_prover_sees_fetched_bars_before_gap_classification_and_never_blocks(tmp_path):
+    """Issue 190: the proof uses the worker's bars; a failure does not block."""
+    from service.infrastructure.mt5.calendar import UnknownCalendar
+
+    rows = [_bar('2026-09-08T10:00:00Z'), _bar('2026-09-08T11:00:00Z')]
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['M15'],
+                  minimum_bars={'M15': 2})
+    calls = []
+
+    class Prover:
+        def update(self, symbol, timeframe, frame):
+            calls.append((symbol, timeframe, len(frame)))
+            raise RuntimeError('proof exploded')
+
+    worker = HistoryService(
+        config_path=config, mt5_client=FakeMT5Client(rows), calendar_adapter=UnknownCalendar(),
+    )
+    worker.retro_prover = Prover()
+    worker.fetch_incremental(now=datetime(2026, 9, 8, 12, tzinfo=timezone.utc))
+
+    assert calls == [(worker.mt5_client.resolve('BTC'), 'M15', 2)]
+    assert worker.get_sync_status()['BTC:M15']['state'] == 'ready'

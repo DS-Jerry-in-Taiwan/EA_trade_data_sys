@@ -91,6 +91,9 @@ class HistoryService:
             else build_mt5_client(settings=settings, symbol_aliases=settings.symbol_aliases)
         )
         self.calendar_adapter = calendar_adapter
+        # Issue 190: optional prover of retroactive schedule windows. The
+        # composition root attaches it; direct construction has none.
+        self.retro_prover = None
         self._resolver_initialized = False
         # MT5Client serializes calls with one lock, so multiple executor workers
         # only accumulate blocked retries. Keep exactly one operation in flight
@@ -384,6 +387,23 @@ class HistoryService:
             source_exhausted,
             source_identity,
         )
+
+    def _update_retro_window(self, broker_symbol, timeframe, frame):
+        """Re-check the retroactive schedule proof from the fetched bars.
+
+        Issue 190: the proof uses the bars this worker fetched, never MT5
+        cache files. It runs before gap classification, so a changed bar
+        set replaces or removes the record first. A failure removes the
+        record (inside the prover) and never blocks publication.
+        """
+        prover = getattr(self, 'retro_prover', None)
+        if prover is None:
+            return
+        try:
+            prover.update(broker_symbol, timeframe, frame)
+        except Exception as exc:
+            print(f'[{datetime.now()}] Retro schedule proof failed for '
+                  f'{broker_symbol} {timeframe}: {exc}')
 
     def _verify_gaps(self, symbol, timeframe_attr, timeframe, frame, identity, now):
         """Verify only interior holes, including both closed broker boundaries.
@@ -932,6 +952,7 @@ class HistoryService:
                     final_df = final_df.tail(
                         self._retention_count(tf_str)
                     ).reset_index(drop=True)
+                    self._update_retro_window(broker_symbol, tf_str, final_df)
                     final_df = self._verify_gaps(symbol, tf, tf_str, final_df, source_identity, now)
                     final_df = final_df.tail(self._retention_count(tf_str)).reset_index(drop=True)
                     if self._session_generation() != generation:
