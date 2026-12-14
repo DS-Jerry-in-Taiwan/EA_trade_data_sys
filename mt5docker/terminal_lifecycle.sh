@@ -240,7 +240,12 @@ changed_terminal_logs() {
     # byte counts still ensure unchanged files cannot contribute stale lines.
     threshold="$(stat -c %Y "$snapshot" 2>/dev/null)" || return 1
     threshold=$((threshold - 1))
-    find "$log_root" -maxdepth 1 -type f -name '*.log' -newermt "@$threshold" -print0 2>/dev/null
+    # MetaEditor writes metaeditor.log in the same folder when an EA is
+    # compiled. It is not a terminal Journal: counting it as a second
+    # non-daily stream made the Journal order unprovable, which reads as
+    # "update pending" and failed health indefinitely (issue 184).
+    find "$log_root" -maxdepth 1 -type f -name '*.log' ! -iname 'metaeditor*.log' \
+        -newermt "@$threshold" -print0 2>/dev/null
 }
 
 log_baseline_size() {

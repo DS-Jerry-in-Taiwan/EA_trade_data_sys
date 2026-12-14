@@ -58,4 +58,22 @@ printf '%s\0' terminal64.exe /update > "$PROC_ROOT/999/cmdline"
 append 'LiveUpdate download completed successfully'
 terminal_update_pending "$SNAPSHOT" || fail 'updater process accepted'
 terminal_update_pending "$TMP/missing.snapshot" || fail 'missing snapshot accepted'
-echo 'update event classification tests passed (passive, blocking, ordering, updater, missing snapshot)'
+rm -rf "$PROC_ROOT/999"
+
+# Issue 184: MetaEditor writes logs/metaeditor.log when an EA is compiled.
+# It is not a terminal journal and must not make the journal order
+# unprovable (which reads as "update pending" and fails health forever).
+reset_journal
+printf '%s\r\n' '0	2026.12.10 13:47:22.837	Compile	MQL5\Experts\ExportQuoteSessions.mq5 - 0 errors' |
+    iconv -f UTF-8 -t UTF-16LE >> "$MT5_LOG_ROOT/metaeditor.log"
+if terminal_update_pending "$SNAPSHOT"; then fail 'MetaEditor compile log blocks health'; fi
+terminal_journal_authorized "$SNAPSHOT" || fail 'MetaEditor compile log revokes authorization'
+append 'LiveUpdate update required'
+terminal_update_pending "$SNAPSHOT" || fail 'MetaEditor log hid a blocking journal event'
+# Two changed non-daily terminal streams still cannot prove ordering.
+reset_journal
+printf '%s\r\n' 'Terminal MetaTrader5 build 5320 started' | iconv -f UTF-8 -t UTF-16LE >> "$MT5_LOG_ROOT/other-terminal.log"
+printf '%s\r\n' 'x' | iconv -f UTF-8 -t UTF-16LE >> "$MT5_LOG_ROOT/terminal.log"
+terminal_update_pending "$SNAPSHOT" || fail 'ambiguous non-daily journals accepted'
+rm -f "$MT5_LOG_ROOT/other-terminal.log" "$MT5_LOG_ROOT/terminal.log" "$MT5_LOG_ROOT/metaeditor.log"
+echo 'update event classification tests passed (passive, blocking, ordering, updater, missing snapshot, metaeditor log)'
