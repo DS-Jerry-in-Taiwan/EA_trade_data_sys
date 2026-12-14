@@ -34,6 +34,15 @@ healthchecks continue to require fresh session readiness; MT5 health requires
 authorization, one terminal, and a live RPyC listener. Desktop liveness alone
 does not grant API readiness.
 
+`MT5_DATA_DIR` selects the persistent MT5 data directory on the host. The
+default is `./MT5_Data`, relative to `mt5docker/compose.yaml`. `mt5-server`
+mounts it as the terminal AppData directory. `trade-data-service` mounts its
+`MQL5/Files/QuoteSessions` subdirectory read-only at
+`/run/trade-data/quote-sessions` (`MT5_QUOTE_SCHEDULE_DIR`). Run every compose
+command with the same `MT5_DATA_DIR` as the running `mt5-server`, for example
+through `compose_up.sh` and the active profile. Otherwise Data reads the export
+from another directory, and the quote schedule is empty or stale.
+
 After changing YAML or process environment, restart the affected services so
 each process loads the same version. Configuration is not hot-reloaded.
 Preserve persistent MT5 state and execution idempotency storage when recreating
