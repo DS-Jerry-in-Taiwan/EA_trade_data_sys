@@ -230,6 +230,7 @@ class HistoryServiceSettings:
     retention_margin_bars: int | None = None
     fetch_page_size: int = 500
     fetch_timeout_seconds: float = 10.0
+    full_refresh_interval_seconds: float = 3600.0
     symbols: tuple[HistorySymbolSettings, ...] = ()
     update_interval_seconds: float = 60.0
     data_path: str = "/app/service/data/history"
@@ -269,6 +270,10 @@ class HistoryServiceSettings:
             fetch_page_size=_int(raw.get("fetch_page_size"), cls.fetch_page_size),
             fetch_timeout_seconds=_float(
                 raw.get("fetch_timeout_seconds"), cls.fetch_timeout_seconds
+            ),
+            full_refresh_interval_seconds=_float(
+                raw.get("full_refresh_interval_seconds"),
+                cls.full_refresh_interval_seconds,
             ),
             symbols=symbols,
             update_interval_seconds=_float(

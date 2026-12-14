@@ -5,6 +5,7 @@ import signal
 import fcntl
 import uuid
 import json
+import numpy as np
 import pandas as pd
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
@@ -70,6 +71,9 @@ class HistoryService:
         self.fetch_timeout_seconds = float(
             cfg.fetch_timeout_seconds
         )
+        self.full_refresh_interval_seconds = float(
+            cfg.full_refresh_interval_seconds
+        )
         if self.fetch_margin_bars < 0:
             raise ValueError('fetch_margin_bars must be non-negative')
         if self.retention_margin_bars < 0:
@@ -78,6 +82,8 @@ class HistoryService:
             raise ValueError('fetch_page_size must be positive')
         if self.fetch_timeout_seconds <= 0:
             raise ValueError('fetch_timeout_seconds must be positive')
+        if self.full_refresh_interval_seconds <= 0:
+            raise ValueError('full_refresh_interval_seconds must be positive')
         if any(value <= 0 for value in self.minimum_bars.values()):
             raise ValueError('minimum_bars values must be positive')
         self.mt5_client = (
@@ -106,6 +112,9 @@ class HistoryService:
         # Calendar evidence is memoized with the same one-hour horizon as gap
         # certificates so status metadata remains useful on later refreshes.
         self._calendar_gap_evidence = {}
+        # Monotonic time of the last full-depth MT5 read per series. A worker
+        # restart has none, so its first cycle reads the full depth again.
+        self._last_full_fetch = {}
         os.makedirs(self.data_path, exist_ok=True)
 
     def _get_timeframe_attr(self, tf_str):
@@ -121,6 +130,58 @@ class HistoryService:
 
     def _retention_count(self, timeframe):
         return self.minimum_bars[timeframe] + self.retention_margin_bars
+
+    def _tail_fetch_count(self, symbol, timeframe, old_df, cached_source,
+                          filepath, now=None):
+        """Bars to read when the published cache already holds the full depth.
+
+        Issue 188: a 90-day series is tens of thousands of bars. Reading the
+        whole depth every cycle costs about 60 MT5 pages per M5 series. When
+        the cache is published (``.ready``), comes from the same broker
+        symbol, holds the full retention and had a full read within
+        ``full_refresh_interval_seconds``, read only the bars since its last
+        bar plus ``fetch_margin_bars``. Return ``None`` to read the full depth.
+        """
+        if old_df is None or cached_source is None or 'time' not in old_df:
+            return None
+        if len(old_df.index) < self._retention_count(timeframe):
+            return None
+        if not os.path.exists(self._ready_path(filepath)):
+            return None
+        last_full = self._last_full_fetch.get((symbol, timeframe))
+        if last_full is None or time.monotonic() - last_full >= self.full_refresh_interval_seconds:
+            return None
+        parsed = pd.to_datetime(old_df['time'], utc=True, errors='coerce')
+        if parsed.isna().any():
+            return None
+        current = pd.Timestamp(now or datetime.now(timezone.utc))
+        current = (current.tz_localize('UTC') if current.tzinfo is None
+                   else current.tz_convert('UTC'))
+        elapsed = current - parsed.max()
+        if elapsed < pd.Timedelta(0):
+            return None
+        duration = self.SUPPORTED_TIMEFRAMES[timeframe]
+        # Bars since the last cached bar, the overlap margin, and one bar that
+        # may still be forming (position zero).
+        count = int(-(-elapsed // duration)) + self.fetch_margin_bars + 1
+        return count if count < self._fetch_count(timeframe) else None
+
+    @staticmethod
+    def _tail_overlaps_cache(rates, old_df, source_exhausted, source_identity,
+                             cached_source):
+        """A tail read is usable only if it reaches back into the cached bars."""
+        if rates is None or rates.empty or source_exhausted:
+            return False
+        if source_identity is None or source_identity[0] != cached_source:
+            return False
+        fetched = pd.to_datetime(pd.to_numeric(rates['time'], errors='coerce'),
+                                 unit='s', utc=True, errors='coerce')
+        cached = pd.to_datetime(old_df['time'], utc=True, errors='coerce')
+        if fetched.isna().any() or cached.isna().any():
+            return False
+        # The tail must share at least one actual bar with the cache, so
+        # the stitch point is verified rather than inferred from bounds.
+        return bool(fetched.min() <= cached.max() and fetched.isin(set(cached)).any())
 
     def _set_status(self, symbol, timeframe, state, **details):
         generation = details.get('session_generation') or self._session_generation() or 1
@@ -335,12 +396,15 @@ class HistoryService:
         staged_identity, staged, staged_at = self._staged_gaps.get(key, (None, {}, 0))
         if staged_identity != identity or time.monotonic() - staged_at >= 3600:
             staged, staged_at = {}, time.monotonic()
+        # Issue 188: a 90-day series holds tens of thousands of rows. Find the
+        # few discontinuities with one vectorized pass and touch only those
+        # rows; a per-row ``iloc`` scan costs seconds per series per cycle.
+        gap_positions = self._gap_positions(frame, timeframe)
         current_signatures = set()
-        for i in range(1, len(frame)):
+        for i in gap_positions:
             a, b = frame.iloc[i - 1], frame.iloc[i]
-            if b['time'] - a['time'] > self.SUPPORTED_TIMEFRAMES[timeframe]:
-                current_signatures.add(tuple((row['time'], *(row[c] for c in ('open', 'high', 'low', 'close')))
-                                             for row in (a, b)))
+            current_signatures.add(tuple((row['time'], *(row[c] for c in ('open', 'high', 'low', 'close')))
+                                         for row in (a, b)))
         staged = {signature: rows for signature, rows in staged.items()
                   if signature in current_signatures}
         self._staged_gaps[key] = (identity, staged, staged_at)
@@ -356,10 +420,8 @@ class HistoryService:
         duration = self.SUPPORTED_TIMEFRAMES[timeframe]
         deadline = time.monotonic() + self.fetch_timeout_seconds
         calls = 0
-        for index in range(1, len(frame)):
+        for index in gap_positions:
             left, right = frame.iloc[index - 1], frame.iloc[index]
-            if right['time'] - left['time'] <= duration:
-                continue
             signature = tuple((row['time'], *(row[c] for c in ('open', 'high', 'low', 'close')))
                               for row in (left, right))
             active.add(signature)
@@ -485,11 +547,26 @@ class HistoryService:
         return self._merge_bars(frame, pd.concat(additions, ignore_index=True), timeframe, now)
 
     @classmethod
+    def _gap_positions(cls, frame, timeframe):
+        """Row positions ``i`` where bar ``i`` starts later than one bar after ``i - 1``.
+
+        ``frame`` must be sorted by ``time``. The result is the same set of
+        discontinuities a row-by-row comparison finds.
+        """
+        if frame is None or len(frame) < 2 or 'time' not in frame:
+            return []
+        times = frame['time']
+        if not pd.api.types.is_datetime64_any_dtype(times):
+            times = pd.to_datetime(times, utc=True)
+        deltas = times.diff().to_numpy()
+        duration = cls.SUPPORTED_TIMEFRAMES[timeframe].to_timedelta64()
+        return [int(i) for i in np.flatnonzero(deltas > duration)]
+
+    @classmethod
     def _gap_metadata(cls, frame, timeframe, calendar_evidence=None):
         """Serialize observed discontinuities for the public metadata contract."""
         if frame is None or frame.empty or 'time' not in frame:
             return []
-        duration = cls.SUPPORTED_TIMEFRAMES[timeframe]
         gaps = []
         evidence_by_bounds = {}
         for item in (calendar_evidence or ()):
@@ -501,12 +578,11 @@ class HistoryService:
             except (TypeError, ValueError):
                 continue
             evidence_by_bounds[bounds] = item
-        ordered = frame.sort_values('time')
-        for left, right in zip(ordered.iloc[:-1].itertuples(), ordered.iloc[1:].itertuples()):
-            if right.time - left.time <= duration:
-                continue
-            start = pd.Timestamp(left.time).isoformat().replace('+00:00', 'Z')
-            end = pd.Timestamp(right.time).isoformat().replace('+00:00', 'Z')
+        ordered = frame.sort_values('time').reset_index(drop=True)
+        for index in cls._gap_positions(ordered, timeframe):
+            left, right = ordered.iloc[index - 1], ordered.iloc[index]
+            start = pd.Timestamp(left['time']).isoformat().replace('+00:00', 'Z')
+            end = pd.Timestamp(right['time']).isoformat().replace('+00:00', 'Z')
             evidence = evidence_by_bounds.get((
                 normalize_utc(start, 'gap start'), normalize_utc(end, 'gap end')
             ))
@@ -776,10 +852,6 @@ class HistoryService:
                     continue
 
                 fetch_count = self._fetch_count(tf_str)
-                print(
-                    f'[{datetime.now()}] Fetching {symbol} {tf_str} '
-                    f'(latest {fetch_count} bars)...'
-                )
 
                 writer_lock = None
                 filepath = None
@@ -812,9 +884,36 @@ class HistoryService:
                         source_symbols = set(source_values.dropna().astype(str))
                         if not source_values.isna().any() and len(source_symbols) == 1:
                             cached_source = next(iter(source_symbols))
-                    rates, source_exhausted, source_identity = self._fetch_pages(
-                        symbol, tf, fetch_count, filepath, cached_source
+                    rates = None
+                    tail_count = self._tail_fetch_count(
+                        symbol, tf_str, old_df, cached_source, filepath, now
                     )
+                    if tail_count is not None:
+                        print(
+                            f'[{datetime.now()}] Fetching {symbol} {tf_str} '
+                            f'(tail {tail_count} bars)...'
+                        )
+                        rates, source_exhausted, source_identity = self._fetch_pages(
+                            symbol, tf, tail_count, filepath, cached_source
+                        )
+                        if not self._tail_overlaps_cache(
+                                rates, old_df, source_exhausted, source_identity,
+                                cached_source):
+                            # Fall back to the full depth; never stitch a
+                            # cache to a read that does not reach it.
+                            rates = None
+                    if rates is None:
+                        print(
+                            f'[{datetime.now()}] Fetching {symbol} {tf_str} '
+                            f'(latest {fetch_count} bars)...'
+                        )
+                        self._last_full_fetch.pop((symbol, tf_str), None)
+                        rates, source_exhausted, source_identity = self._fetch_pages(
+                            symbol, tf, fetch_count, filepath, cached_source
+                        )
+                        full_fetch_at = time.monotonic()
+                    else:
+                        full_fetch_at = None
                     broker_symbol, generation = source_identity
                     if rates.empty:
                         raise ValueError('MT5 returned no history bars')
@@ -920,11 +1019,14 @@ class HistoryService:
                     if rates.empty:
                         details['detail'] = 'MT5 returned no history bars'
                     self._set_status(symbol, tf_str, status, **details)
+                    if full_fetch_at is not None and status == 'ready':
+                        self._last_full_fetch[(symbol, tf_str)] = full_fetch_at
                     print(
                         f'[{datetime.now()}] Saved {len(final_df)} closed bars '
                         f'for {symbol} {tf_str} ({status}, minimum={minimum})'
                     )
                 except Exception as e:
+                    self._last_full_fetch.pop((symbol, tf_str), None)
                     if filepath is not None and not isinstance(e, BlockingIOError):
                         self._invalidate_cache(filepath)
                     self._set_status(
