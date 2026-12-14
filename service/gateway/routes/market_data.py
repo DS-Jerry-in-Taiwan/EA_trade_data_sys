@@ -74,7 +74,7 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
             # wire contract.  In particular, error records carry ``detail``.
             operational = {
                 "updated_at", "detail", "publication_version",
-                "last_successful_publish", "calendar_gaps", "session_fingerprint",
+                "last_successful_publish", "calendar_gaps", "calendar_session", "session_fingerprint",
                 "provider", "config_revision", "mapping_digest", "catalog_digest",
             }
             if provider_selection is not None:

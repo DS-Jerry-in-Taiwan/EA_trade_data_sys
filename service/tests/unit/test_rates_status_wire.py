@@ -167,3 +167,40 @@ def test_rates_status_top_level_keys_are_declared_in_openapi():
     with _app_with_readiness({"XAUUSDm:M5": item}).test_client() as client:
         body = client.get("/api/v1/rates/status").get_json()
     assert set(body) - declared == set()
+
+
+def _gap_free_item(**overrides):
+    item = {
+        "state": "ready", "logical_symbol": "BTC", "source_symbol": "BTCUSDm",
+        "timeframe": "H1", "bars": 500, "minimum_bars": 100,
+        "source_exhausted": False, "session_generation": 3, "session_state": "open",
+        "provenance_id": "proc-1", "calendar_revision": "rev-btc+none", "effective_from": None,
+        "effective_until": None, "gaps": [],
+        "calendar_session": {"state": "open", "reason": "current_quote_session",
+                             "source": "mt5:mql5-session+broker:unconfigured",
+                             "revision": "rev-btc+none", "observed_at": "2026-12-14T10:00:00Z"},
+    }
+    item.update(overrides)
+    return item
+
+
+def test_rates_status_ready_for_gap_free_series_with_schedule_evidence():
+    """Issue 179: positive schedule evidence qualifies a gap-free series."""
+    with _app_with_readiness({"BTC:H1": _gap_free_item()}).test_client() as client:
+        response = client.get("/api/v1/rates/status")
+    assert response.status_code == 200
+    assert response.get_json()["ready"] is True
+
+
+@pytest.mark.parametrize("readiness", [
+    {},
+    {"BTC:H1": _gap_free_item(session_state="unknown", calendar_revision="unknown")},
+    {"BTC:H1": _gap_free_item(),
+     "XAUUSDm:H1": _gap_free_item(logical_symbol="XAUUSDm", source_symbol="XAUUSDm", gaps=[{
+         "start": "2026-12-08T21:00:00Z", "end": "2026-12-08T23:00:00Z",
+         "session_close": None, "session_reopen": None, "classification": "unknown"}])},
+])
+def test_rates_status_stays_not_ready_without_full_evidence(readiness):
+    with _app_with_readiness(readiness).test_client() as client:
+        response = client.get("/api/v1/rates/status")
+    assert response.get_json()["ready"] is False

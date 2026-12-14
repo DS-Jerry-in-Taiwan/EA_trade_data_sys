@@ -225,3 +225,46 @@ def test_store_throttles_writes_within_the_write_interval(tmp_path):
     assert second["last_seen"] == "2026-12-08T10:00:30Z"
     store.observe("Demo", "XAUUSDm", "rev", t("2026-12-08T10:02:00"))
     assert "10:02:00" in (tmp_path / "windows.json").read_text()
+
+
+@pytest.mark.parametrize("at,state,reason", [
+    ("2026-12-08T10:00:00", "open", "current_quote_session"),
+    ("2026-12-08T22:00:00", "closed", "current_quote_session_break"),
+    ("2026-12-12T12:00:00", "closed", "current_quote_session_break"),  # Saturday
+])
+def test_current_session_reports_schedule_state(tmp_path, at, state, reason):
+    clock = Clock(t(at))
+    provider, _ = _provider(tmp_path, _schedule(), clock)
+    result = provider.current_session("XAUUSDm")
+    assert (result.state, result.reason, result.revision) == (state, reason, "rev-winter")
+    assert result.effective_from == t(at)
+    # The observation also opens the gap-classification window.
+    assert "XAUUSDm" in (tmp_path / "windows.json").read_text()
+
+
+def test_current_session_for_a_24_7_schedule_is_always_open(tmp_path):
+    full_week = [{"weekday": d, "start": 0, "end": 86400} for d in range(7)]
+    clock = Clock(t("2026-12-12T23:59:59"))
+    provider, _ = _provider(tmp_path, _schedule(sessions=full_week), clock)
+    assert provider.current_session("BTCUSDm").state == "open"
+
+
+def test_current_session_is_unknown_without_a_known_schedule(tmp_path):
+    clock = Clock(t("2026-12-08T10:00:00"))
+    provider, _ = _provider(tmp_path, _schedule(state="unknown"), clock)
+    assert provider.current_session("XAUUSDm").state == "unknown"
+
+
+def test_composer_current_session_needs_unconfigured_broker(tmp_path):
+    clock = Clock(t("2026-12-08T10:00:00"))
+    provider, _ = _provider(tmp_path, _schedule(), clock)
+    adapter = MT5SessionCalendarAdapter(session_provider=provider)
+    result = CalendarEvidenceComposer(adapter, UnconfiguredCalendar()).current_session("XAUUSDm")
+    assert (result.state, result.revision) == ("open", "rev-winter+none")
+    assert CalendarEvidenceComposer(adapter, UnknownCalendar()).current_session("XAUUSDm") is None
+    unknown_provider, _ = _provider(tmp_path, _schedule(state="unknown"), clock)
+    unknown_adapter = MT5SessionCalendarAdapter(session_provider=unknown_provider)
+    assert CalendarEvidenceComposer(unknown_adapter, UnconfiguredCalendar()).current_session("XAUUSDm") is None
+    # A provider without current_session (older adapters) gives no evidence.
+    plain = MT5SessionCalendarAdapter(session_provider=lambda *a: None)
+    assert CalendarEvidenceComposer(plain, UnconfiguredCalendar()).current_session("XAUUSDm") is None

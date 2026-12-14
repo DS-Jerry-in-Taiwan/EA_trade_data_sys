@@ -206,6 +206,37 @@ class QuoteScheduleSessionProvider:
         return CalendarObservation(state="closed", effective_from=start, effective_until=end,
                                    source=SOURCE, revision=revision, reason="weekly_quote_session_break")
 
+    def current_session(self, symbol: str, at: datetime | None = None) -> CalendarObservation:
+        """Session state of ``symbol`` at ``at`` (default: now) from the schedule.
+
+        This is positive evidence for a series that has no gaps: it names the
+        schedule revision in use and whether a session is open right now. An
+        unknown or invalid schedule yields ``unknown``.
+        """
+        at = normalize_utc(at or self.clock(), "at")
+        until = at + timedelta(seconds=1)
+        schedule = self._schedule(symbol)
+        if schedule is None or schedule.get("state") != "known":
+            reason = schedule.get("reason") if isinstance(schedule, Mapping) else "schedule_unavailable"
+            return self._unknown(at, until, None, f"schedule_{reason or 'unknown'}")
+        server, revision = schedule.get("server"), schedule.get("revision")
+        tz_name, sessions = schedule.get("timezone"), schedule.get("sessions")
+        if not all(isinstance(v, str) and v for v in (server, revision, tz_name)) or not isinstance(sessions, list):
+            return self._unknown(at, until, None, "schedule_invalid")
+        try:
+            zone = ZoneInfo(tz_name)
+            is_open = any(open_at <= at < close_at
+                          for open_at, close_at in self._open_intervals(at, at, sessions, zone))
+        except (ZoneInfoNotFoundError, TypeError, ValueError, KeyError):
+            return self._unknown(at, until, revision, "schedule_invalid")
+        # Keep the observation window continuous for later gap classification.
+        self.store.observe(server, symbol, revision, at)
+        return CalendarObservation(
+            state="open" if is_open else "closed", effective_from=at, effective_until=until,
+            source=SOURCE, revision=revision,
+            reason="current_quote_session" if is_open else "current_quote_session_break",
+        )
+
     @staticmethod
     def _open_intervals(lower: datetime, upper: datetime, sessions, zone):
         """Yield UTC [open, close) intervals of scheduled sessions near the range."""

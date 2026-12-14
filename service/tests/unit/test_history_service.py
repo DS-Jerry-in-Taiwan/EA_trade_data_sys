@@ -275,6 +275,52 @@ def test_quote_schedule_marks_daily_break_as_expected_session_break(tmp_path):
     assert status['calendar_revision'] == 'rev-1+none'
 
 
+
+@pytest.mark.parametrize('schedule_state,broker,expected', [
+    ('known', 'unconfigured', ('open', 'rev-btc+none')),
+    ('unknown', 'unconfigured', ('unknown', 'unknown')),
+    ('known', 'configured_unknown', ('unknown', 'unknown')),
+])
+def test_gap_free_series_records_current_schedule_evidence(tmp_path, schedule_state, broker, expected):
+    """Issue 179: a series without gaps gets positive schedule evidence."""
+    from service.infrastructure.mt5.calendar import UnconfiguredCalendar, UnknownCalendar
+    from service.infrastructure.mt5.calendar_composer import CalendarEvidenceComposer
+    from service.infrastructure.mt5.mt5_session_calendar import MT5SessionCalendarAdapter
+    from service.infrastructure.mt5.quote_session_calendar import (
+        QuoteScheduleSessionProvider, QuoteScheduleWindowStore,
+    )
+
+    rows = [_bar('2026-12-08T21:00:00Z'), _bar('2026-12-08T22:00:00Z'),
+            _bar('2026-12-08T23:00:00Z')]
+    schedule = {'state': schedule_state, 'server': 'Demo', 'timezone': 'UTC', 'revision': 'rev-btc',
+                'sessions': [{'weekday': d, 'start': 0, 'end': 86400} for d in range(7)],
+                'reason': 'test'}
+    now = datetime(2026, 12, 8, 23, 30, tzinfo=timezone.utc)
+    provider = QuoteScheduleSessionProvider(
+        lambda symbol: schedule, QuoteScheduleWindowStore(tmp_path / 'windows.json'),
+        clock=lambda: now, fetch_ttl_seconds=0,
+    )
+    broker_calendar = UnconfiguredCalendar() if broker == 'unconfigured' else UnknownCalendar()
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['H1'], minimum_bars={'H1': 2})
+    worker = HistoryService(
+        config_path=config, mt5_client=FakeMT5Client(rows),
+        calendar_adapter=CalendarEvidenceComposer(
+            MT5SessionCalendarAdapter(session_provider=provider), broker_calendar),
+    )
+
+    worker.fetch_incremental(now=now)
+
+    status = worker.get_sync_status()['BTC:H1']
+    assert status['state'] == 'ready' and status['gaps'] == []
+    assert (status['session_state'], status['calendar_revision']) == expected
+    if expected[0] == 'unknown':
+        assert 'calendar_session' not in status
+    else:
+        assert status['calendar_session']['source'] == 'mt5:mql5-session+broker:unconfigured'
+        assert status['calendar_session']['observed_at'] == '2026-12-08T23:30:00Z'
+
+
 @pytest.mark.parametrize('change', ['session', 'timeout', 'invalid', 'expired'])
 def test_gap_verification_guard_and_memo_expiry(tmp_path, change):
     rows = [_bar('2026-09-08T10:00:00Z'), _bar('2026-09-08T11:00:00Z')]
