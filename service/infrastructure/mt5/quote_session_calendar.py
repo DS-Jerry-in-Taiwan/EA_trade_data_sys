@@ -21,6 +21,11 @@ operator-maintained broker exceptions file. They are subtracted from the
 missing bars before the same rule runs, so a holiday is ``closed`` only when
 the weekly breaks and the exceptions together cover every missing bar.
 ``expected_server`` binds that file to the server of the schedule.
+
+Issue 190: before ``first_seen`` a gap may still be classified when a
+:mod:`retro_schedule` record proves, from the bars themselves, that the same
+revision held back to ``valid_from``. Such answers carry the source suffix
+``+retro:bar-shape`` and the revision ``<R>@retro:<proof_id[:12]>``.
 """
 from __future__ import annotations
 
@@ -35,6 +40,7 @@ from typing import Callable, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .calendar import CalendarObservation, normalize_utc
+from .retro_schedule import PROOF_TIMEFRAME, RETRO_SOURCE, usable_record
 
 SOURCE = "mt5:mql5-session"
 DEFAULT_WINDOW_PATH = "/run/trade-data/quote-schedule-windows.json"
@@ -136,6 +142,22 @@ class QuoteScheduleWindowStore:
                 return {"revision": revision, "first_seen": _iso(now), "last_seen": _iso(now)}
             return dict(current)
 
+    def earliest_first_seen(self, server: str, symbol: str, revision: str) -> datetime | None:
+        """``first_seen`` of the earliest stored segment of ``revision``."""
+        with self._lock:
+            segments = self._load().get(self._key(server, symbol))
+        earliest = None
+        for segment in segments if isinstance(segments, list) else ():
+            if not isinstance(segment, dict) or segment.get("revision") != revision:
+                continue
+            try:
+                first_seen = normalize_utc(segment.get("first_seen"), "first_seen")
+            except (TypeError, ValueError):
+                return None  # a damaged store proves nothing
+            if earliest is None or first_seen < earliest:
+                earliest = first_seen
+        return earliest
+
 
 class QuoteScheduleSessionProvider:
     """``session_provider`` for :class:`MT5SessionCalendarAdapter`.
@@ -148,9 +170,11 @@ class QuoteScheduleSessionProvider:
     def __init__(self, fetch_schedule: Callable[[str], Mapping], store: QuoteScheduleWindowStore, *,
                  clock: Callable[[], datetime] | None = None,
                  fetch_ttl_seconds: float = DEFAULT_FETCH_TTL_SECONDS,
-                 monotonic: Callable[[], float] = time.monotonic):
+                 monotonic: Callable[[], float] = time.monotonic,
+                 retro_store=None):
         self.fetch_schedule = fetch_schedule
         self.store = store
+        self.retro_store = retro_store
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.fetch_ttl_seconds = float(fetch_ttl_seconds)
         self.monotonic = monotonic
@@ -169,6 +193,23 @@ class QuoteScheduleSessionProvider:
             result = None
         self._cache[symbol] = (now, result)
         return result
+
+    def schedule(self, symbol: str):
+        """The cached ``quote_schedule`` mapping of ``symbol``, or None."""
+        return self._schedule(symbol)
+
+    def _retro_window(self, server, symbol, timeframe, revision, first_seen):
+        """``(valid_from, proof_id)`` of a retro record anchored at ``first_seen``."""
+        if self.retro_store is None:
+            return None
+        proof_timeframe = PROOF_TIMEFRAME.get(str(timeframe).upper())
+        if proof_timeframe is None:
+            return None
+        try:
+            record = self.retro_store.get(server, symbol, proof_timeframe, revision)
+        except Exception:
+            return None
+        return usable_record(record, revision, first_seen)
 
     @staticmethod
     def _unknown(start, end, revision, reason):
@@ -203,8 +244,14 @@ class QuoteScheduleSessionProvider:
             last_seen = normalize_utc(segment["last_seen"], "last_seen")
         except (KeyError, TypeError, ValueError):
             return self._unknown(start, end, revision, "schedule_window_invalid")
+        source, published = SOURCE, revision
         if not (first_seen <= start and end <= last_seen):
-            return self._unknown(start, end, revision, "outside_observed_schedule_window")
+            # Issue 190: only the current segment can be extended, and only
+            # by a proof anchored exactly at its first_seen.
+            retro = self._retro_window(server, symbol, timeframe, revision, first_seen)
+            if retro is None or not (retro[0] <= start and end <= last_seen):
+                return self._unknown(start, end, revision, "outside_observed_schedule_window")
+            source, published = f"{SOURCE}+{RETRO_SOURCE}", f"{revision}@retro:{retro[1][:12]}"
         try:
             closed = tuple((normalize_utc(lo, "extra_closed"), normalize_utc(hi, "extra_closed"))
                            for lo, hi in extra_closed)
@@ -213,9 +260,9 @@ class QuoteScheduleSessionProvider:
             return self._unknown(start, end, revision, "schedule_invalid")
         if touches_session:
             return CalendarObservation(state="open", effective_from=start, effective_until=end,
-                                       source=SOURCE, revision=revision, reason="scheduled_quote_session")
+                                       source=source, revision=published, reason="scheduled_quote_session")
         return CalendarObservation(state="closed", effective_from=start, effective_until=end,
-                                   source=SOURCE, revision=revision, reason="weekly_quote_session_break")
+                                   source=source, revision=published, reason="weekly_quote_session_break")
 
     def current_session(self, symbol: str, at: datetime | None = None, *,
                         expected_server: str | None = None) -> CalendarObservation:

@@ -35,6 +35,13 @@ def test_history_composition_always_injects_fail_closed_calendar(monkeypatch):
     # broker calendar is "unconfigured" rather than a failed source.
     assert isinstance(service.calendar_adapter.mt5_sessions.session_provider, QuoteScheduleSessionProvider)
     assert isinstance(service.calendar_adapter.broker_calendar, UnconfiguredCalendar)
+    # Issue 190: the provider reads proven retro windows that the worker's
+    # prover writes, through the same store and schedule cache.
+    from service.infrastructure.mt5.retro_schedule import RetroWindowProver
+    provider = service.calendar_adapter.mt5_sessions.session_provider
+    assert isinstance(service.retro_prover, RetroWindowProver)
+    assert service.retro_prover.retro_store is provider.retro_store
+    assert service.retro_prover.window_store is provider.store
 
 
 def test_history_composition_preserves_injected_evidence_sources(monkeypatch):

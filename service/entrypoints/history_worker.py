@@ -14,6 +14,7 @@ from service.infrastructure.mt5.quote_session_calendar import (
     QuoteScheduleWindowStore,
     owner_quote_schedule_fetcher,
 )
+from service.infrastructure.mt5.retro_schedule import RetroWindowProver, RetroWindowStore
 
 
 def build_history_service(config_path=None, *, settings=None,
@@ -39,11 +40,18 @@ def build_history_service(config_path=None, *, settings=None,
     if configured_mt5 is None:
         # The terminal's exported weekly sessions are evidence only inside
         # the observed validity window of their revision (issue 176).
+        window_store = QuoteScheduleWindowStore(os.environ.get(
+            "MT5_QUOTE_WINDOW_PATH", "/run/trade-data/quote-schedule-windows.json"))
+        # Issue 190: proven retroactive windows, computed from fetched bars.
+        retro_store = RetroWindowStore(os.environ.get(
+            "MT5_QUOTE_RETRO_PATH", "/run/trade-data/quote-schedule-retro.json"))
         session_provider = QuoteScheduleSessionProvider(
             owner_quote_schedule_fetcher(service.mt5_client),
-            QuoteScheduleWindowStore(os.environ.get(
-                "MT5_QUOTE_WINDOW_PATH", "/run/trade-data/quote-schedule-windows.json")),
+            window_store,
+            retro_store=retro_store,
         )
+        service.retro_prover = RetroWindowProver(
+            session_provider.schedule, window_store, retro_store)
         configured_mt5 = MT5SessionCalendarAdapter(
             mt5_client=service.mt5_client,
             symbol_resolver=service.mt5_client,
