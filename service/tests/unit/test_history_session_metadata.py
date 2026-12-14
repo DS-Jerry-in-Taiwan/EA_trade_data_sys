@@ -100,6 +100,10 @@ def test_verified_from_moves_past_last_unverified_gap(classification):
     # The last bar follows an unknown gap: a single bar is not a range.
     {"gaps": [_gap("2026-12-08T22:00:00Z", "2026-12-09T00:00:00Z", "unknown")]},
     {"gaps": [_gap("2026-12-08T22:00:00Z", None, "unknown")]},
+    # Expected breaks are validated too: a malformed one fails closed.
+    {"gaps": [_gap(None, "2026-12-08T23:00:00Z", "expected_session_break")]},
+    {"gaps": [_gap("2026-12-08T21:00:00Z", "bad", "expected_session_break")]},
+    {"gaps": [_gap("2026-12-08T23:00:00Z", "2026-12-08T21:00:00Z", "expected_session_break")]},
 ])
 def test_verified_range_fails_closed(overrides):
     history = _series(**overrides)

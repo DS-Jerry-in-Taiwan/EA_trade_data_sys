@@ -149,7 +149,7 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                 # Issue 189: per-series readiness. The aggregate ``ready``
                 # below is unchanged; a client may use one clean series while
                 # another series still has unknown gaps.
-                **series_readiness(history, bool(payload.get("fresh"))),
+                **series_readiness(history, payload.get("fresh") is True),
             }
             try:
                 validate_history_session_metadata(envelope)

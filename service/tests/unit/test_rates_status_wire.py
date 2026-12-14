@@ -263,8 +263,9 @@ def test_per_series_ready_fails_closed_on_the_wire(overrides, reasons):
     assert entry["ready"] is False and entry["ready_reasons"] == reasons
 
 
-def test_per_series_ready_requires_fresh_heartbeat():
-    payload = {"state": "healthy", "fresh": False, "cache_readiness": {
+@pytest.mark.parametrize("fresh", [False, "false", "true", 1, None])
+def test_per_series_ready_requires_fresh_heartbeat(fresh):
+    payload = {"state": "healthy", "fresh": fresh, "cache_readiness": {
         "BTC:H1": _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
                                  effective_until="2026-12-09T00:00:00+00:00")}}
     with _client_for(payload) as client:

@@ -180,9 +180,13 @@ def verified_range(history: Mapping) -> tuple[str | None, str | None]:
         start = _utc(history.get("effective_from"))
         end = _utc(history.get("effective_until"))
         for gap in history.get("gaps") or ():
+            # Validate every gap, expected or not: a malformed gap fails closed.
+            gap_start = _utc(gap.get("start"))
+            gap_end = _utc(gap.get("end"))
+            if gap_start >= gap_end:
+                return None, None
             if gap.get("classification") == "expected_session_break":
                 continue
-            gap_end = _utc(gap.get("end"))
             if gap_end > start:
                 start = gap_end
     except (AttributeError, TypeError, ValueError):
