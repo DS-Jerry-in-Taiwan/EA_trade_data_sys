@@ -76,6 +76,16 @@ if healthcheck.get("retries", 0) < 1:
 '
 echo 'compose trade-data-service critical-path healthcheck test passed'
 
+printf '%s' "$config_json" | python3 -c '
+import json, sys
+service = json.load(sys.stdin)["services"]["trade-data-service"]
+matches = [v for v in service["volumes"] if v["target"] == "/run/trade-data/quote-sessions"]
+expected = "/tmp/mt5-data-compose-fixture/MQL5/Files/QuoteSessions"
+if len(matches) != 1 or matches[0]["source"] != expected or not matches[0].get("read_only"):
+    raise SystemExit("FAIL: QuoteSessions mount must derive from MT5_DATA_DIR and stay read-only")
+'
+echo 'compose QuoteSessions MT5_DATA_DIR interpolation test passed'
+
 default_rendered="$(
     env -u MT5_DATA_DIR -u MT5_CONFIG_FILE READONLY_API_KEY=compose-test-only \
     docker compose -f "$ROOT/mt5docker/compose.yaml" config
@@ -91,6 +101,13 @@ default_config="$ROOT/mt5docker/mt5cfg.ini"
 default_config_count="$(printf '%s\n' "$default_rendered" | awk '/source:/ { print $2 }' | grep -Fxc "$default_config" || true)"
 if [ "$default_config_count" -ne 1 ]; then
     echo 'FAIL: default mt5cfg.ini source is not backwards compatible' >&2
+    exit 1
+fi
+
+default_quote_source="$ROOT/mt5docker/MT5_Data/MQL5/Files/QuoteSessions"
+default_quote_count="$(printf '%s\n' "$default_rendered" | awk '/source:/ { print $2 }' | grep -Fxc "$default_quote_source" || true)"
+if [ "$default_quote_count" -ne 1 ]; then
+    echo 'FAIL: default QuoteSessions source must follow ./MT5_Data' >&2
     exit 1
 fi
 

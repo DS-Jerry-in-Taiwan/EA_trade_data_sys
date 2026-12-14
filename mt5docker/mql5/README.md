@@ -17,7 +17,8 @@ terminal.
 
 The Python reader must receive the terminal Files directory as a read-only
 mount and set `MT5_QUOTE_SCHEDULE_DIR` to the mounted `QuoteSessions`
-directory. Configure `broker_time.timezone` with the IANA timezone that
+directory. Compose derives this mount from `MT5_DATA_DIR`, the same
+source that `mt5-server` uses (see `mt5docker/CONFIGURATION.md`). Configure `broker_time.timezone` with the IANA timezone that
 represents the terminal server clock before accepting a `known` result. The
 reader returns `unknown` when the exporter is absent, stale, malformed, or
 from another server.

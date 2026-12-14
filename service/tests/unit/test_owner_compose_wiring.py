@@ -28,3 +28,23 @@ def test_data_and_execution_share_owner_socket_volume():
 def test_execution_mutation_stays_disabled():
     document = yaml.safe_load(COMPOSE_FILES[0].read_text(encoding="utf-8"))
     assert document["services"]["execution-service"]["environment"]["EXECUTION_MUTATION_ENABLED"] == "false"
+
+
+def test_quote_sessions_mount_follows_mt5_data_dir():
+    # Data must read the EA export from the same host directory that
+    # mt5-server mounts, never from a host-specific absolute path.
+    document = yaml.safe_load(COMPOSE_FILES[0].read_text(encoding="utf-8"))
+    server_sources = {
+        str(item).rsplit(":/", 1)[0]
+        for item in document["services"]["mt5-server"]["volumes"]
+        if str(item).startswith("${MT5_DATA_DIR")
+    }
+    assert server_sources == {"${MT5_DATA_DIR:-./MT5_Data}"}
+    mounts = [
+        str(item)
+        for item in document["services"]["trade-data-service"]["volumes"]
+        if ":/run/trade-data/quote-sessions" in str(item)
+    ]
+    assert mounts == [
+        "${MT5_DATA_DIR:-./MT5_Data}/MQL5/Files/QuoteSessions:/run/trade-data/quote-sessions:ro"
+    ]

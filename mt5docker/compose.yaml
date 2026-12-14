@@ -54,8 +54,9 @@ services:
       # 將整個專案代碼映射到 /app
       - ..:/app
       - trade-data-runtime:/run/trade-data
-      # Optional MT5 EA export. Read-only in Data.
-      - "/home/ubuntu/projects/EA_trade_data_sys/mt5docker/MT5_Data/MQL5/Files/QuoteSessions:/run/trade-data/quote-sessions:ro"
+      # Optional MT5 EA export. Read-only in Data. Derive it from the same
+      # MT5_DATA_DIR as mt5-server, so both containers see the same files.
+      - "${MT5_DATA_DIR:-./MT5_Data}/MQL5/Files/QuoteSessions:/run/trade-data/quote-sessions:ro"
     ports:
       - "0.0.0.0:8090:8090"
     entrypoint: /app/mt5docker/start_runner.sh
