@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time as clock_time, timedelta, timezone
+from pathlib import Path
 from typing import Iterable, Literal, Mapping, Protocol
 
 
@@ -125,7 +126,12 @@ class UnconfiguredCalendar(UnknownCalendar):
 
 
 class BrokerSessionCalendarAdapter:
-    """Small rule based adapter useful as a broker supplied implementation.
+    """Small rule based adapter, kept for tests only (issue 191, D5).
+
+    Production uses the exceptions-only
+    :class:`~service.infrastructure.mt5.broker_exceptions.BrokerExceptionCalendar`:
+    this adapter answers ``open`` for weekend gaps that cross day windows and
+    uses fixed UTC daily breaks, so it conflicts with the MT5 schedule.
 
     Rules are expressed in UTC and are intentionally explicit.  ``daily_breaks``
     contains ``(start, end)`` clock times, ``holidays`` contains UTC dates, and
@@ -194,10 +200,28 @@ class BrokerSessionCalendarAdapter:
 BrokerCalendarAdapter = BrokerSessionCalendarAdapter
 
 
-def calendar_from_mapping(raw: Mapping | None) -> BrokerSessionCalendar | UnknownCalendar:
-    """Build a calendar adapter from non-secret typed deployment settings."""
+CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
+
+
+def calendar_from_mapping(raw: Mapping | None, *, config_dir: Path | None = None):
+    """Build a calendar adapter from non-secret typed deployment settings.
+
+    ``kind: broker_exceptions`` (issue 191) reads the operator-maintained
+    exceptions file at ``path`` (relative paths start at ``service/config``)
+    and binds it to ``sha256``. Any other kind is the legacy rule adapter,
+    which is kept for tests only.
+    """
     if not isinstance(raw, Mapping) or not raw.get("enabled", False):
         return UnconfiguredCalendar()
+    if raw.get("kind") == "broker_exceptions":
+        from .broker_exceptions import BrokerExceptionCalendar
+        path = raw.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return UnknownCalendar()
+        resolved = Path(path)
+        if not resolved.is_absolute():
+            resolved = (config_dir or CONFIG_DIR) / resolved
+        return BrokerExceptionCalendar(resolved, raw.get("sha256"))
     if not raw.get("complete", False):
         return UnknownCalendar()
     source = raw.get("source")

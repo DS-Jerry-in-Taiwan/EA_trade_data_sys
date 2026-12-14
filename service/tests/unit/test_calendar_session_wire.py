@@ -145,3 +145,71 @@ def test_calendar_from_mapping_preserves_all_configured_rules(wire):
 def test_calendar_from_mapping_rejects_malformed_rules(wire, field, value):
     raw = {"enabled": True, "complete": True, **wire["calendar"], field: value}
     assert isinstance(calendar_from_mapping(raw), UnknownCalendar)
+
+
+def _broker_exceptions_composer(wire, tmp_path):
+    """Issue 191: the exceptions file joined with the MT5 weekly schedule."""
+    import hashlib
+    from datetime import timedelta
+
+    import yaml
+
+    from service.infrastructure.mt5.broker_exceptions import BrokerExceptionCalendar
+    from service.infrastructure.mt5.calendar_composer import CalendarEvidenceComposer
+    from service.infrastructure.mt5.mt5_session_calendar import MT5SessionCalendarAdapter
+    from service.infrastructure.mt5.quote_session_calendar import (
+        QuoteScheduleSessionProvider,
+        QuoteScheduleWindowStore,
+    )
+
+    case = wire["broker_exceptions"]
+    copy_path = tmp_path / case["notice_copy"]["path"]
+    copy_path.parent.mkdir(parents=True)
+    copy_path.write_text(case["notice_copy"]["text"], encoding="utf-8")
+    path = tmp_path / "broker-exceptions.yaml"
+    path.write_text(yaml.safe_dump(case["file"], sort_keys=False), encoding="utf-8")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    now = datetime.fromisoformat(case["now"].replace("Z", "+00:00"))
+    sessions = (
+        [{"weekday": 6, "start": 82860, "end": 86400}]
+        + [s for day in range(4) for s in ({"weekday": day, "start": 0, "end": 79080},
+                                           {"weekday": day, "start": 82800, "end": 86400})]
+        + [{"weekday": 4, "start": 0, "end": 79080}]
+    )
+    schedule = {"state": "known", "server": case["file"]["server"], "timezone": "UTC",
+                "sessions": sessions, "revision": "rev-winter"}
+    store = QuoteScheduleWindowStore(tmp_path / "windows.json")
+    cursor = datetime.fromisoformat(case["observed_from"].replace("Z", "+00:00"))
+    while cursor <= now:
+        store.observe(schedule["server"], "XAUUSDm", "rev-winter", cursor)
+        cursor += timedelta(hours=1)
+    provider = QuoteScheduleSessionProvider(lambda symbol: schedule, store, clock=lambda: now,
+                                            fetch_ttl_seconds=0)
+    composer = CalendarEvidenceComposer(MT5SessionCalendarAdapter(session_provider=provider),
+                                        BrokerExceptionCalendar(path, digest, clock=lambda: now))
+    return composer, digest
+
+
+@pytest.mark.parametrize("name", ["holiday_joined_with_break", "weekend", "no_exception", "before_observation"])
+def test_broker_exceptions_wire_cases(wire, tmp_path, name):
+    from service.history.worker import HistoryService
+    import pandas as pd
+
+    composer, digest = _broker_exceptions_composer(wire, tmp_path)
+    case = wire["broker_exceptions"]["gaps"][name]
+    start = datetime.fromisoformat(case["start"].replace("Z", "+00:00"))
+    end = datetime.fromisoformat(case["end"].replace("Z", "+00:00"))
+    observation = composer.classify_gap(case["symbol"], start, end, case["timeframe"])
+    assert observation.state == case["state"]
+    if case["reason"] is not None:
+        assert observation.reason == case["reason"]
+    if case["state"] == "unknown":
+        assert observation.revision == "unknown"
+    else:
+        assert observation.revision == f"rev-winter+exc:{digest[:12]}"
+        assert observation.source == "mt5:mql5-session+broker:exceptions"
+    frame = pd.DataFrame({"time": pd.to_datetime([start, end], utc=True)})
+    evidence = [{"start": case["start"], "end": case["end"], "state": observation.state,
+                 "effective_from": case["start"], "effective_until": case["end"]}]
+    gap = HistoryService._gap_metadata(frame, case["timeframe"], evidence)[0]
+    assert gap["classification"] == case["classification"]

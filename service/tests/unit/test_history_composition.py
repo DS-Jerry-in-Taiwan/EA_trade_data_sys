@@ -54,3 +54,24 @@ def test_history_composition_preserves_injected_evidence_sources(monkeypatch):
 
     assert service.calendar_adapter.mt5_sessions is mt5_source
     assert service.calendar_adapter.broker_calendar is broker_source
+
+
+def test_history_composition_uses_the_broker_exceptions_file_from_settings(monkeypatch):
+    """Issue 191: production settings enable the exceptions-only source."""
+    from pathlib import Path
+
+    from service.config import load_settings
+    from service.infrastructure.mt5.broker_exceptions import BrokerExceptionCalendar
+
+    class FakeHistoryService:
+        def __init__(self, *, settings):
+            self.mt5_client = object()
+            self.calendar_adapter = None
+
+    monkeypatch.setattr(history_worker, "HistoryService", FakeHistoryService)
+    settings = load_settings(Path(__file__).parents[2] / "config" / "settings.yaml")
+    service = history_worker.build_history_service(settings=settings)
+    broker = service.calendar_adapter.broker_calendar
+    assert isinstance(broker, BrokerExceptionCalendar)
+    assert broker.error == ""
+    assert broker.revision.startswith("exc:")

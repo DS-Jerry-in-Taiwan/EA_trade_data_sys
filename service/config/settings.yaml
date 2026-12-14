@@ -71,10 +71,13 @@ history_service:
   update_interval_seconds: 60
   data_path: /app/service/data/history
   calendar:
-    enabled: false
-    complete: false
-    source: ''
-    revision: ''
+    # Issue 191: operator-maintained broker exceptions (holidays, early
+    # closes). See service/config/calendar/README.md. sha256 must be the
+    # sha256 of the file; a mismatch makes the source invalid (fail-closed).
+    enabled: true
+    kind: broker_exceptions
+    path: calendar/broker-exceptions.yaml
+    sha256: a3fc7aade6fdfefa22c894a81b989c8515e342dfaf0d1c9a836581f19916c5ab
 api_gateway:
   host: 0.0.0.0
   port: 8090

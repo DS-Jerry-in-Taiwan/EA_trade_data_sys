@@ -15,6 +15,12 @@ touches a scheduled quote session. Holidays and irregular closures fall in
 scheduled sessions, so they are reported ``open`` (the history worker then
 verifies the range against MT5 and publishes ``cache_backfill_gap``); the
 weekly schedule never turns them into an expected session break.
+
+Issue 191: the composer may pass ``extra_closed`` UTC intervals from the
+operator-maintained broker exceptions file. They are subtracted from the
+missing bars before the same rule runs, so a holiday is ``closed`` only when
+the weekly breaks and the exceptions together cover every missing bar.
+``expected_server`` binds that file to the server of the schedule.
 """
 from __future__ import annotations
 
@@ -169,7 +175,8 @@ class QuoteScheduleSessionProvider:
         return CalendarObservation(state="unknown", effective_from=start, effective_until=end,
                                    source=SOURCE, revision=revision or "unknown", reason=reason)
 
-    def __call__(self, symbol: str, start: datetime, end: datetime, timeframe: str) -> CalendarObservation:
+    def __call__(self, symbol: str, start: datetime, end: datetime, timeframe: str, *,
+                 extra_closed=(), expected_server: str | None = None) -> CalendarObservation:
         start, end = normalize_utc(start, "start"), normalize_utc(end, "end")
         if end <= start:
             raise ValueError("gap end must be after start")
@@ -184,6 +191,8 @@ class QuoteScheduleSessionProvider:
         tz_name, sessions = schedule.get("timezone"), schedule.get("sessions")
         if not all(isinstance(v, str) and v for v in (server, revision, tz_name)) or not isinstance(sessions, list):
             return self._unknown(start, end, None, "schedule_invalid")
+        if expected_server is not None and server != expected_server:
+            return self._unknown(start, end, revision, "schedule_server_mismatch")
         try:
             zone = ZoneInfo(tz_name)
         except (ZoneInfoNotFoundError, ValueError):
@@ -197,7 +206,9 @@ class QuoteScheduleSessionProvider:
         if not (first_seen <= start and end <= last_seen):
             return self._unknown(start, end, revision, "outside_observed_schedule_window")
         try:
-            touches_session = self._missing_bars_touch_sessions(start, end, step, sessions, zone)
+            closed = tuple((normalize_utc(lo, "extra_closed"), normalize_utc(hi, "extra_closed"))
+                           for lo, hi in extra_closed)
+            touches_session = self._missing_bars_touch_sessions(start, end, step, sessions, zone, closed)
         except (TypeError, ValueError, KeyError):
             return self._unknown(start, end, revision, "schedule_invalid")
         if touches_session:
@@ -206,7 +217,8 @@ class QuoteScheduleSessionProvider:
         return CalendarObservation(state="closed", effective_from=start, effective_until=end,
                                    source=SOURCE, revision=revision, reason="weekly_quote_session_break")
 
-    def current_session(self, symbol: str, at: datetime | None = None) -> CalendarObservation:
+    def current_session(self, symbol: str, at: datetime | None = None, *,
+                        expected_server: str | None = None) -> CalendarObservation:
         """Session state of ``symbol`` at ``at`` (default: now) from the schedule.
 
         This is positive evidence for a series that has no gaps: it names the
@@ -223,6 +235,8 @@ class QuoteScheduleSessionProvider:
         tz_name, sessions = schedule.get("timezone"), schedule.get("sessions")
         if not all(isinstance(v, str) and v for v in (server, revision, tz_name)) or not isinstance(sessions, list):
             return self._unknown(at, until, None, "schedule_invalid")
+        if expected_server is not None and server != expected_server:
+            return self._unknown(at, until, revision, "schedule_server_mismatch")
         try:
             zone = ZoneInfo(tz_name)
             is_open = any(open_at <= at < close_at
@@ -256,18 +270,29 @@ class QuoteScheduleSessionProvider:
             day += timedelta(days=1)
 
     @classmethod
-    def _missing_bars_touch_sessions(cls, start, end, step, sessions, zone) -> bool:
+    def _missing_bars_touch_sessions(cls, start, end, step, sessions, zone, extra_closed=()) -> bool:
         """True when any absent bar interval overlaps a scheduled session.
 
         Bars exist at ``start`` and ``end``; the absent bars cover
         ``[start + step, end)``. A bar is produced when any quote arrives in
         its interval, so any overlap with a session means a bar was expected.
+        ``extra_closed`` intervals (broker exceptions) are removed from the
+        sessions first: a session that they cover fully expects no bar.
         """
         missing_from = start + step
         if missing_from >= end:
             return False
+        closed = sorted(extra_closed)
         for open_at, close_at in cls._open_intervals(missing_from, end, sessions, zone):
-            if open_at < end and missing_from < close_at:
+            lower, upper = max(open_at, missing_from), min(close_at, end)
+            if lower >= upper:
+                continue
+            for closed_from, closed_until in closed:
+                if closed_from <= lower < closed_until:
+                    lower = closed_until
+                if lower >= upper:
+                    break
+            if lower < upper:
                 return True
         return False
 
