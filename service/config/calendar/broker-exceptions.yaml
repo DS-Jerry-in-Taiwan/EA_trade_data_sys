@@ -1,0 +1,20 @@
+# Broker exceptions (holidays, early closes) for history gap classification.
+# Issue 191. Read service/config/calendar/README.md before you edit this file.
+#
+# - Exceptions only. The weekly schedule comes from MT5.
+# - Times are UTC instants ("...Z"). No local times. No recurring rules.
+# - Every entry cites a saved broker notice in notices/ (copy + sha256).
+# - After every edit, put the new file sha256 in
+#   service/config/settings.yaml -> history_service.calendar.sha256.
+# - coverage.until is at most 60 days ahead. Roll it forward in a PR.
+#
+# No entries yet. Past 2026 holiday gaps have no saved notice, so they stay
+# cache_backfill_gap (decision D2). Add 2026-12-24/25 and 2026-12-31/
+# 2027-01-01 only when the broker notice is saved.
+schema: 1
+server: Exness-MT5Trial5
+timezone: UTC
+coverage:
+  from: "2026-12-14"
+  until: "2027-02-12"
+exceptions: []
