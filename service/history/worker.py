@@ -885,39 +885,30 @@ class HistoryService:
                                 if item.get('revision')
                             })
                             details['calendar_revision'] = ','.join(revisions) or 'unknown'
-                            states = {item.get('state') for item in calendar_evidence}
-                            details['session_state'] = (
-                                'closed' if states == {'closed'} else
-                                'open' if 'open' in states else 'unknown'
-                            )
-                            windows = [
-                                (item.get('effective_from'), item.get('effective_until'))
-                                for item in calendar_evidence
-                                if item.get('effective_from') and item.get('effective_until')
-                            ]
-                            if windows:
-                                details['effective_from'] = min(item[0] for item in windows)
-                                details['effective_until'] = max(item[1] for item in windows)
-                        elif not details['gaps']:
-                            # Issue 179: a gap-free series has no gap evidence.
-                            # Record the schedule in use and the current session
-                            # state instead, so readiness rests on a named source.
-                            # Any failure leaves both fields ``unknown``.
-                            current = getattr(self.calendar_adapter, 'current_session', None)
-                            try:
-                                observation = current(symbol) if callable(current) else None
-                            except Exception:
-                                observation = None
-                            if isinstance(observation, CalendarObservation) and observation.state != 'unknown':
+                            # Issue 183: gap evidence describes past gaps. It
+                            # must not set the current session state, and the
+                            # gap windows must not replace the published bar
+                            # span (effective_from/until stay first/last bar).
+                        # Issue 183 (extends 179): session_state is the session
+                        # state now, from the quote schedule, for every series.
+                        # Any failure or unknown schedule leaves it ``unknown``.
+                        current = getattr(self.calendar_adapter, 'current_session', None)
+                        try:
+                            observation = current(symbol) if callable(current) else None
+                        except Exception:
+                            observation = None
+                        if isinstance(observation, CalendarObservation) and observation.state != 'unknown':
+                            details['session_state'] = observation.state
+                            if not calendar_evidence and not details['gaps']:
+                                # A gap-free series names the schedule in use.
                                 details['calendar_revision'] = observation.revision
-                                details['session_state'] = observation.state
-                                details['calendar_session'] = {
-                                    'state': observation.state,
-                                    'reason': observation.reason,
-                                    'source': observation.source,
-                                    'revision': observation.revision,
-                                    'observed_at': observation.effective_from.isoformat().replace('+00:00', 'Z'),
-                                }
+                            details['calendar_session'] = {
+                                'state': observation.state,
+                                'reason': observation.reason,
+                                'source': observation.source,
+                                'revision': observation.revision,
+                                'observed_at': observation.effective_from.isoformat().replace('+00:00', 'Z'),
+                            }
                     if details_version is not None:
                         details.update({
                             'provenance_id': self.provenance_id,

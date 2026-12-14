@@ -268,3 +268,15 @@ def test_composer_current_session_needs_unconfigured_broker(tmp_path):
     # A provider without current_session (older adapters) gives no evidence.
     plain = MT5SessionCalendarAdapter(session_provider=lambda *a: None)
     assert CalendarEvidenceComposer(plain, UnconfiguredCalendar()).current_session("XAUUSDm") is None
+
+
+
+def test_composer_keeps_unknown_revision_without_mt5_revision():
+    """Issue 183: an unknown MT5 revision must stay exactly "unknown"."""
+    class Unknown:
+        def classify_gap(self, symbol, start, end, timeframe):
+            return CalendarObservation(state="unknown", effective_from=start, effective_until=end,
+                                       source="mt5", revision="unknown", reason="schedule_unavailable")
+    start, end = t("2026-12-08T21:00:00"), t("2026-12-08T23:00:00")
+    result = CalendarEvidenceComposer(Unknown(), UnconfiguredCalendar()).classify_gap("XAUUSDm", start, end, "H1")
+    assert (result.state, result.revision) == ("unknown", "unknown")
