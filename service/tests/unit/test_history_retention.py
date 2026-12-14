@@ -288,3 +288,15 @@ def test_vectorized_gap_positions_match_row_scan(seed):
     assert HistoryService._gap_positions(as_text, 'M5') == expected
     assert [g['start'] for g in HistoryService._gap_metadata(frame, 'M5')] == [
         frame.iloc[i - 1]['time'].isoformat().replace('+00:00', 'Z') for i in expected]
+
+
+def test_tail_must_share_an_actual_bar_with_the_cache():
+    base = pd.Timestamp('2026-12-08T00:00:00Z')
+    cached = pd.DataFrame({'time': [base + pd.Timedelta(minutes=5 * i) for i in range(10)]})
+    # Same span as the cache tail, but every bar is shifted: no shared bar.
+    shifted = [int((base + pd.Timedelta(minutes=5 * i + 2)).timestamp()) for i in range(8, 14)]
+    aligned = [int((base + pd.Timedelta(minutes=5 * i)).timestamp()) for i in range(8, 14)]
+    identity = ('BTCUSDm',)
+    check = HistoryService._tail_overlaps_cache
+    assert check(pd.DataFrame({'time': shifted}), cached, False, identity, 'BTCUSDm') is False
+    assert check(pd.DataFrame({'time': aligned}), cached, False, identity, 'BTCUSDm') is True

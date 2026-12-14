@@ -179,7 +179,9 @@ class HistoryService:
         cached = pd.to_datetime(old_df['time'], utc=True, errors='coerce')
         if fetched.isna().any() or cached.isna().any():
             return False
-        return fetched.min() <= cached.max()
+        # The tail must share at least one actual bar with the cache, so
+        # the stitch point is verified rather than inferred from bounds.
+        return bool(fetched.min() <= cached.max() and fetched.isin(set(cached)).any())
 
     def _set_status(self, symbol, timeframe, state, **details):
         generation = details.get('session_generation') or self._session_generation() or 1
