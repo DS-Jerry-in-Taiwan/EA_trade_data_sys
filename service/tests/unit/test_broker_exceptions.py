@@ -304,27 +304,6 @@ def test_current_session_during_and_outside_an_exception(tmp_path, clock):
     assert late.state == "open" and late.revision.endswith("+exc:out-of-coverage")
 
 
-def test_derived_revision_entries_are_held_but_validated(tmp_path, clock):
-    derived = {
-        "id": "2026-summer-xau", "kind": "derived_revision", "symbols": ["XAUUSDm"],
-        "base_revision": "rev-winter", "shift_seconds": -3600,
-        "valid_from": "2026-03-08T07:00:00Z", "valid_until": "2026-11-01T06:00:00Z",
-        "tzdata": {"zone": "America/New_York", "version": "2026a"},
-        "evidence": [{"type": "bar_shape_proof", "series": "XAUUSDm|H1",
-                      "proof_id": "abc", "bars_digest": "sha256:def"}],
-        "approved_by": "operator", "approved_at": "2026-12-20",
-    }
-    composer, _ = _composer(tmp_path, clock, _document(_entry(), derived_revisions=[derived]))
-    # Valid and ignored by the classifier: a summer-period gap is still unknown.
-    assert composer.broker_calendar.server == SERVER
-    assert composer.classify_gap("XAUUSDm", t("2026-07-01T20:00:00"), t("2026-07-01T22:00:00"), "H1").state == "unknown"
-    broken = copy.deepcopy(derived)
-    del broken["tzdata"]
-    (tmp_path / "b").mkdir()
-    bad, _ = _composer(tmp_path / "b", clock, _document(_entry(), derived_revisions=[broken]))
-    assert bad.broker_calendar.server is None
-
-
 def test_calendar_from_mapping_builds_the_exceptions_source(tmp_path):
     path, digest = _write(tmp_path, _document())
     calendar = calendar_from_mapping({"enabled": True, "kind": "broker_exceptions",

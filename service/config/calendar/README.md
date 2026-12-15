@@ -100,28 +100,59 @@ stays `cache_backfill_gap`.
    `classification: expected_session_break` and its calendar evidence has
    `reason: holiday:<id>` and revision `<mt5 revision>+exc:<sha[:12]>`.
 
-## Derived revisions (issue 194, not active)
+## Derived revisions (issue 194)
 
-The file may also hold `derived_revisions` entries: an operator-attested
-schedule revision for a past period (for example the summer schedule, the
-observed revision shifted by -1 h). The loader validates their shape. A
-malformed entry makes the file invalid. The classifier does not use them yet.
+A `derived_revisions` entry is an operator-attested schedule for a past
+period: the observed MT5 base revision moved by `shift_seconds`. The 2026 US
+DST summer schedule (2026-03-08 -> 2026-11-01) is the only one. No code
+derives a schedule automatically (issue 190, decision D3). PR approval is the
+sign-off.
 
 ```yaml
 derived_revisions:
   - id: 2026-summer-xau
     kind: derived_revision
-    symbols: [XAUUSDm]
-    base_revision: "<observed MT5 revision>"
+    symbols: [XAUUSDm]                   # exactly one symbol
+    base_revision: "<observed MT5 revision of that symbol>"
     shift_seconds: -3600
-    valid_from: "2026-03-08T07:00:00Z"
-    valid_until: "2026-11-01T06:00:00Z"
+    valid_from: "2026-03-08T07:00:00Z"   # tzdata transition
+    valid_until: "2026-11-01T06:00:00Z"  # the next tzdata transition
     tzdata: {zone: America/New_York, version: "2026a"}
-    evidence:
+    evidence:                            # one proof per series: M5, M15, H1
       - type: bar_shape_proof
         series: XAUUSDm|H1
-        proof_id: "<proof id from issue 190>"
-        bars_digest: "sha256:<digest>"
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: ["2026-03-29T07:00:00Z"]   # weeks that failed the proof
+        bars_digest: "sha256:<digest of the bars read>"
+        proof_id: "<derived_proof_id over the fields above>"
+        ref: "proofs/2026-summer-bar-shape.json"
     approved_by: "<operator>"
     approved_at: "<YYYY-MM-DD>"
 ```
+
+The file is invalid (every gap `unknown`) when an entry is malformed: unknown
+key, more than one symbol, zero shift or more than 12 h, a proof of another
+symbol or of D1, a proven range outside the validity, a failed week that is not
+a proof-week start, or a `proof_id` that does not match the proof fields.
+
+A well-formed entry is used only when all of these hold. Otherwise the gap
+stays `unknown` and the reason names the check:
+
+- the running tzdata version is the attested `tzdata.version`. A tzdata update
+  in the image disables the entry until a PR re-attests it;
+- `valid_from` and `valid_until` are consecutive transitions of the zone, and
+  `shift_seconds` is the zone's offset step at `valid_until`;
+- the gap's series has a proof (D1 uses the H1 proof), the gap starts inside
+  `[proven_from, proven_until)` and does not touch a failed week;
+- the MT5 schedule in use has the entry's `base_revision`;
+- a gap that crosses `valid_until` is judged piecewise (shifted before, base
+  after) and needs the base revision proven from `valid_until` on (issue 190).
+
+`coverage` does not limit derived entries, but an expired or invalid file
+disables them. A classified gap shows the revision
+`<base>@derived:<id>+exc:out-of-coverage`.
+
+How the proof was made: `proofs/prove_2026_summer.py` (read-only bar reads
+through the owner socket). Each week is checked on its own with the issue 190
+rule, and the unshifted schedule is checked as a negative control.
