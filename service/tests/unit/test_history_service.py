@@ -1281,3 +1281,71 @@ def test_retro_prover_sees_fetched_bars_before_gap_classification_and_never_bloc
 
     assert calls == [(worker.mt5_client.resolve('BTC'), 'M15', 2)]
     assert worker.get_sync_status()['BTC:M15']['state'] == 'ready'
+
+
+class _UnknownGapCalendar:
+    """Answers every gap ``unknown`` (revision ``unknown``), as the broker
+    exceptions composer does for gaps before the observed window."""
+
+    def __init__(self, gap_revision, current_state, gaps_known=False):
+        self.gap_revision = gap_revision
+        self.current_state = current_state
+        self.gaps_known = gaps_known
+
+    def classify_gap(self, symbol, start, end, timeframe, **options):
+        from service.infrastructure.mt5.calendar import CalendarObservation
+        if self.gaps_known and start.hour == 21:
+            return CalendarObservation('closed', start, end, 'test', self.gap_revision, 'daily_break')
+        return CalendarObservation('unknown', start, end, 'test', 'unknown',
+                                   'outside_observed_schedule_window')
+
+    def current_session(self, symbol, at=None):
+        from datetime import timedelta
+        from service.infrastructure.mt5.calendar import CalendarObservation
+        at = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        return CalendarObservation(self.current_state, at, at + timedelta(seconds=1), 'test',
+                                   'rev-now+exc:abc' if self.current_state != 'unknown' else 'unknown',
+                                   'current_quote_session')
+
+
+@pytest.mark.parametrize('current_state,expected', [
+    ('open', 'rev-now+exc:abc'),
+    ('closed', 'rev-now+exc:abc'),
+    ('unknown', 'unknown'),
+])
+def test_series_with_only_unknown_gaps_names_the_current_schedule(tmp_path, current_state, expected):
+    """A series whose gaps are all ``unknown`` takes the current schedule
+    revision; ``unknown`` gap answers never contribute a revision."""
+    rows = [_bar('2026-12-08T19:00:00Z'), _bar('2026-12-08T20:00:00Z'),
+            _bar('2026-12-08T21:00:00Z'), _bar('2026-12-08T23:00:00Z'),
+            _bar('2026-12-09T00:00:00Z')]
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['H1'], minimum_bars={'H1': 2})
+    worker = HistoryService(config_path=config, mt5_client=FakeMT5Client(rows),
+                            calendar_adapter=_UnknownGapCalendar('rev-gap', current_state))
+
+    worker.fetch_incremental(now=datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc))
+
+    status = worker.get_sync_status()['BTC:H1']
+    assert [gap['classification'] for gap in status['gaps']] == ['unknown']
+    assert status['calendar_revision'] == expected
+
+
+def test_known_gap_revisions_are_kept_and_unknown_is_not_joined(tmp_path):
+    rows = [_bar('2026-12-08T19:00:00Z'), _bar('2026-12-08T20:00:00Z'),
+            _bar('2026-12-08T21:00:00Z'), _bar('2026-12-08T23:00:00Z'),
+            _bar('2026-12-09T00:00:00Z'), _bar('2026-12-09T02:00:00Z'),
+            _bar('2026-12-09T03:00:00Z')]
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['H1'], minimum_bars={'H1': 2})
+    worker = HistoryService(config_path=config, mt5_client=FakeMT5Client(rows),
+                            calendar_adapter=_UnknownGapCalendar('rev-gap', 'open', gaps_known=True))
+
+    worker.fetch_incremental(now=datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc))
+
+    status = worker.get_sync_status()['BTC:H1']
+    # One known gap (21:00) and one unknown gap (00:00 -> 02:00).
+    assert sorted(gap['classification'] for gap in status['gaps']) == [
+        'expected_session_break', 'unknown']
+    assert status['calendar_revision'] == 'rev-gap'
+    assert 'unknown' not in status['calendar_revision'].split(',')
