@@ -146,9 +146,9 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                     "ready": session_state == "ready",
                     "generation": history["session_generation"],
                 },
-                # Issue 189: per-series readiness. The aggregate ``ready``
-                # below is unchanged; a client may use one clean series while
-                # another series still has unknown gaps.
+                # Issue 199: per-series readiness is collection only
+                # (collected and fresh). Gaps are annotations in
+                # ``history.gaps`` and ``gap_summary``; they never block use.
                 **series_readiness(history, payload.get("fresh") is True),
             }
             try:
@@ -166,21 +166,11 @@ def create_blueprint(tick_consumer, max_age_seconds, history_query_service,
                 ),
             }
 
-        # Aggregate readiness is deliberately stricter than the worker's
-        # cache state.  A cache can contain enough bars while its broker
-        # session or calendar evidence is still unknown; exposing that as a
-        # ready history snapshot would let consumers bypass fail-closed
-        # admission.  Backfill gaps also remain unqualified until the worker
-        # publishes an evidence-backed session break classification.
-        all_ready = bool(cache_readiness) and all(
-            item.get("state") == "ready"
-            and item.get("session_state") != "unknown"
-            and item.get("calendar_revision") != "unknown"
-            and all(
-                gap.get("classification") == "expected_session_break"
-                for gap in item.get("gaps", [])
-            )
-            for item in cache_readiness.values()
+        # Issue 199: the aggregate is ready when every series is ready under
+        # the collection definition. Gaps, session state and calendar
+        # revision are annotations and do not change it.
+        all_ready = bool(sessions) and all(
+            entry["ready"] is True for entry in sessions.values()
         )
         heartbeat = {
             "fresh": bool(payload.get("fresh")),

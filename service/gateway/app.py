@@ -12,6 +12,32 @@ from service.gateway.routes import health, market_data, metrics as metrics_route
 from service.gateway.websocket import public_tick, register_websocket_handlers
 
 
+def _update_gap_metrics(metrics, history_status):
+    """Export current gap counts per series and classification (issue 199).
+
+    Monitoring only. It reads the published ``cache_readiness`` and never
+    changes readiness. A missing gauge or malformed status is ignored.
+    """
+    gauge = getattr(metrics, "history_gaps", None)
+    if gauge is None:
+        return
+    try:
+        from service.contracts.history_session_metadata import gap_summary
+
+        readiness = history_status.get("cache_readiness") if isinstance(history_status, dict) else None
+        gauge.clear()
+        if not isinstance(readiness, dict):
+            return
+        for series, item in readiness.items():
+            gaps = item.get("gaps") if isinstance(item, dict) else None
+            if not isinstance(gaps, list):
+                continue
+            for classification, count in gap_summary(gaps).items():
+                gauge.labels(series=str(series), classification=classification).set(count)
+    except Exception:
+        pass
+
+
 @dataclass
 class GatewayContext:
     tick_consumer: object
@@ -82,6 +108,7 @@ def create_app(context):
                 context.metrics.component_status_age_seconds.labels(component=component).set(
                     value["age_seconds"]
                 )
+        _update_gap_metrics(context.metrics, history)
         context.metrics.gateway_ready.set(1 if payload["ready"] else 0)
         context.metrics.tick_ipc_connected.set(1 if context.tick_consumer.connected else 0)
         context.metrics.fresh_tick_symbols.set(len(payload["fresh_symbols"]))

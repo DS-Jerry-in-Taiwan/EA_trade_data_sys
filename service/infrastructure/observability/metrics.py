@@ -28,3 +28,17 @@ mt5_deal_mapping_errors_total = Counter(
     'mt5_deal_mapping_errors_total',
     'Total MT5 historical deals rejected during contract mapping',
 )
+# Issue 199: gap monitoring. A gap is an annotation and an alert; it never
+# changes readiness. The history worker counts each new gap that is not an
+# expected session break once; the gateway exports the current gap counts
+# per series and classification from the published cache metadata.
+history_gap_alerts_total = Counter(
+    'trade_data_history_gap_alerts_total',
+    'New history gaps that are not expected session breaks (each reported once)',
+    ['symbol', 'timeframe', 'classification'],
+)
+history_gaps = Gauge(
+    'trade_data_history_gaps',
+    'Current history gaps per series and classification',
+    ['series', 'classification'],
+)

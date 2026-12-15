@@ -127,7 +127,8 @@ def test_rates_status_rejects_missing_and_invalid_metadata_instead_of_defaults()
         "classification": "cache_backfill_gap",
     }]),
 ])
-def test_rates_status_top_level_ready_fails_closed_for_unqualified_metadata(field, value):
+def test_rates_status_top_level_ready_ignores_gaps_and_unknown_evidence(field, value):
+    """Issue 199: gaps, session state and revision never block the aggregate."""
     item = {
         "state": "ready", "logical_symbol": "XAUUSDm", "source_symbol": "XAUUSD.sim",
         "timeframe": "M5", "bars": 500, "minimum_bars": 100,
@@ -140,7 +141,8 @@ def test_rates_status_top_level_ready_fails_closed_for_unqualified_metadata(fiel
         response = client.get("/api/v1/rates/status")
     assert response.status_code == 200
     body = response.get_json()
-    assert body["ready"] is False
+    assert body["ready"] is True
+    assert body["history_sessions"]["XAUUSDm:M5"]["ready"] is True
     availability = body["cache_availability"]["XAUUSDm:M5"]
     assert availability["available"] is True
     assert availability["gaps_verified"] is (field != "gaps")
@@ -194,16 +196,29 @@ def test_rates_status_ready_for_gap_free_series_with_schedule_evidence():
 
 @pytest.mark.parametrize("readiness", [
     {},
+    {"BTC:H1": _gap_free_item(state="insufficient")},
+    {"BTC:H1": _gap_free_item(),
+     "XAUUSDm:H1": _gap_free_item(logical_symbol="XAUUSDm", source_symbol="XAUUSDm",
+                                  state="error")},
+])
+def test_rates_status_not_ready_without_collected_series(readiness):
+    with _app_with_readiness(readiness).test_client() as client:
+        response = client.get("/api/v1/rates/status")
+    assert response.get_json()["ready"] is False
+
+
+@pytest.mark.parametrize("readiness", [
     {"BTC:H1": _gap_free_item(session_state="unknown", calendar_revision="unknown")},
     {"BTC:H1": _gap_free_item(),
      "XAUUSDm:H1": _gap_free_item(logical_symbol="XAUUSDm", source_symbol="XAUUSDm", gaps=[{
          "start": "2026-12-08T21:00:00Z", "end": "2026-12-08T23:00:00Z",
          "session_close": None, "session_reopen": None, "classification": "unknown"}])},
 ])
-def test_rates_status_stays_not_ready_without_full_evidence(readiness):
+def test_rates_status_ready_with_unknown_evidence_and_gaps(readiness):
+    """Issue 199: readiness is collection only."""
     with _app_with_readiness(readiness).test_client() as client:
         response = client.get("/api/v1/rates/status")
-    assert response.get_json()["ready"] is False
+    assert response.get_json()["ready"] is True
 
 
 def _unknown_gap(start="2026-12-08T21:00:00Z", end="2026-12-08T23:00:00Z"):
@@ -211,8 +226,8 @@ def _unknown_gap(start="2026-12-08T21:00:00Z", end="2026-12-08T23:00:00Z"):
             "session_reopen": None, "classification": "unknown"}
 
 
-def test_clean_series_is_ready_while_another_series_has_unknown_gaps():
-    """Issue 189: one unknown gap blocks the aggregate, not the clean series."""
+def test_series_with_unknown_gap_is_ready_and_annotated():
+    """Issue 199: an unknown gap is an annotation; it blocks neither level."""
     readiness = {
         "BTC:H1": _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
                                  effective_until="2026-12-09T00:00:00+00:00"),
@@ -224,15 +239,20 @@ def test_clean_series_is_ready_while_another_series_has_unknown_gaps():
     }
     with _app_with_readiness(readiness).test_client() as client:
         body = client.get("/api/v1/rates/status").get_json()
-    assert body["ready"] is False
+    assert body["ready"] is True
     clean = body["history_sessions"]["BTC:H1"]
     assert clean["ready"] is True and clean["ready_reasons"] == []
     assert (clean["verified_from"], clean["verified_until"]) == (
         "2026-12-08T19:00:00Z", "2026-12-09T00:00:00Z")
-    blocked = body["history_sessions"]["XAUUSDm:H1"]
-    assert blocked["ready"] is False
-    assert blocked["ready_reasons"] == ["no_verified_range"]
-    assert blocked["verified_from"] is None and blocked["verified_until"] is None
+    assert clean["gap_summary"] == {"expected_session_break": 0,
+                                    "cache_backfill_gap": 0, "unknown": 0}
+    gapped = body["history_sessions"]["XAUUSDm:H1"]
+    assert gapped["ready"] is True and gapped["ready_reasons"] == []
+    # The verified range is information only; it is empty here.
+    assert gapped["verified_from"] is None and gapped["verified_until"] is None
+    assert gapped["gap_summary"] == {"expected_session_break": 0,
+                                     "cache_backfill_gap": 0, "unknown": 1}
+    assert [gap["classification"] for gap in gapped["history"]["gaps"]] == ["unknown"]
     # ``history`` is the same map as ``history_sessions``.
     assert body["history"] == body["history_sessions"]
 
@@ -244,16 +264,15 @@ def test_verified_from_moves_past_last_unknown_gap_on_the_wire():
     with _app_with_readiness({"BTC:H1": item}).test_client() as client:
         body = client.get("/api/v1/rates/status").get_json()
     entry = body["history_sessions"]["BTC:H1"]
-    assert body["ready"] is False  # aggregate stays strict
+    assert body["ready"] is True  # issue 199: gaps do not gate the aggregate
     assert entry["ready"] is True
     assert (entry["verified_from"], entry["verified_until"]) == (
         "2026-12-08T23:00:00Z", "2026-12-09T02:00:00Z")
 
 
 @pytest.mark.parametrize("overrides,reasons", [
-    ({"session_state": "unknown"}, ["session_state_unknown"]),
-    ({"calendar_revision": "unknown"}, ["calendar_revision_unknown"]),
     ({"state": "insufficient"}, ["state_not_ready"]),
+    ({"state": "error"}, ["state_not_ready"]),
 ])
 def test_per_series_ready_fails_closed_on_the_wire(overrides, reasons):
     item = _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
@@ -261,6 +280,20 @@ def test_per_series_ready_fails_closed_on_the_wire(overrides, reasons):
     with _app_with_readiness({"BTC:H1": item}).test_client() as client:
         entry = client.get("/api/v1/rates/status").get_json()["history_sessions"]["BTC:H1"]
     assert entry["ready"] is False and entry["ready_reasons"] == reasons
+
+
+@pytest.mark.parametrize("overrides", [
+    {"session_state": "unknown"},
+    {"calendar_revision": "unknown"},
+])
+def test_unknown_session_or_revision_does_not_gate_on_the_wire(overrides):
+    item = _gap_free_item(effective_from="2026-12-08T19:00:00+00:00",
+                          effective_until="2026-12-09T00:00:00+00:00", **overrides)
+    with _app_with_readiness({"BTC:H1": item}).test_client() as client:
+        body = client.get("/api/v1/rates/status").get_json()
+    entry = body["history_sessions"]["BTC:H1"]
+    assert entry["ready"] is True and entry["ready_reasons"] == []
+    assert body["ready"] is True
 
 
 @pytest.mark.parametrize("fresh", [False, "false", "true", 1, None])

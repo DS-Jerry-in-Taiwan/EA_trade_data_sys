@@ -461,34 +461,52 @@ components:
         ready:
           type: boolean
           description: >-
-            Per-series readiness (issue 189). True only when the heartbeat is
-            fresh, history.state is ready, history.session_state is open or
-            closed, history.calendar_revision is known, and the series has a
-            verified range. It does not require an open session. The
-            top-level HistoryStatus.ready stays the strict aggregate over
-            every series.
+            Per-series readiness (issue 199). True when the heartbeat is fresh
+            and history.state is ready: the data is collected and fresh. It
+            does not depend on gaps, history.session_state or
+            history.calendar_revision (which may be unknown), and it does not
+            require an open session. Gaps are annotations in history.gaps and
+            gap_summary; they never block use. The top-level
+            HistoryStatus.ready is true when every series is ready.
         ready_reasons:
           type: array
-          description: Empty when ready is true. Otherwise every reason that applies.
+          description: >-
+            Empty when ready is true. Otherwise every collection reason that
+            applies. Before issue 199 the values session_state_unknown,
+            calendar_revision_unknown and no_verified_range also appeared;
+            they are no longer emitted.
           items:
             type: string
-            enum: [heartbeat_stale, state_not_ready, session_state_unknown,
-                   calendar_revision_unknown, no_verified_range]
+            enum: [heartbeat_stale, state_not_ready]
         verified_from:
           type: string
           format: date-time
           nullable: true
           description: >-
-            UTC start of the longest range at the end of the series where every
-            gap is expected_session_break. It is the first bar after the last
-            gap with another classification, else history.effective_from.
-            Null when the series has no verified range. Request bars only
-            inside [verified_from, verified_until].
+            Information only (issue 199). UTC start of the longest range at the
+            end of the series where every gap is expected_session_break. It is
+            the first bar after the last gap with another classification, else
+            history.effective_from. Null when there is no such range. It does
+            not gate ready and does not limit use: the usable range is
+            history.effective_from to history.effective_until (all bars).
         verified_until:
           type: string
           format: date-time
           nullable: true
-          description: UTC time of the last published bar (history.effective_until), or null.
+          description: >-
+            Information only. UTC time of the last published bar
+            (history.effective_until), or null.
+        gap_summary:
+          type: object
+          additionalProperties: false
+          required: [expected_session_break, cache_backfill_gap, unknown]
+          description: >-
+            Gap counts per classification in history.gaps (issue 199). For
+            monitoring only; it does not change ready.
+          properties:
+            expected_session_break: {type: integer, minimum: 0}
+            cache_backfill_gap: {type: integer, minimum: 0}
+            unknown: {type: integer, minimum: 0}
     HistoryStatus:
       type: object
       additionalProperties: false
@@ -506,6 +524,9 @@ components:
           type: string
         ready:
           type: boolean
+          description: >-
+            True when the heartbeat is fresh and every series in
+            history_sessions is ready (issue 199). Gaps do not change it.
         heartbeat:
           type: object
           required: [fresh, state]
