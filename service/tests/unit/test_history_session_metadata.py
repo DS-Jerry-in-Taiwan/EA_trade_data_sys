@@ -237,3 +237,27 @@ def test_validator_accepts_matching_gap_summary_and_omitted_summary():
 def test_validator_rejects_bad_gap_summary(summary):
     with pytest.raises(MetadataContractError):
         validate_history_session_metadata(_envelope(**_READY, gap_summary=summary))
+
+
+# Issue 194 deploy: a series whose gaps span the derived summer schedule, the
+# retro proof and the observed schedule joins four composed revisions with
+# commas. Live XAUUSDm M5/M15/H1 reached 422 characters, and the old
+# 256-character cap made /api/v1/rates/status answer 503 for every series.
+def _composed_revision(index):
+    base = f"{index:064x}"
+    return f"{base}@derived:{index:040x}+exc:out-of-coverage"
+
+
+def test_joined_composed_calendar_revisions_are_accepted(fixtures):
+    payload = json.loads(json.dumps(fixtures["valid"]))
+    revision = ",".join(_composed_revision(index) for index in range(1, 9))
+    assert len(revision) > 422
+    payload["history"]["calendar_revision"] = revision
+    assert validate_history_session_metadata(payload)["history"]["calendar_revision"] == revision
+
+
+def test_calendar_revision_length_is_still_bounded(fixtures):
+    payload = json.loads(json.dumps(fixtures["valid"]))
+    payload["history"]["calendar_revision"] = "r" * 4097
+    with pytest.raises(MetadataContractError):
+        validate_history_session_metadata(payload)

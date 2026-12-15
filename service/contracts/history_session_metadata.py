@@ -71,8 +71,11 @@ def validate_history_session_metadata(payload: Mapping) -> dict:
         raise MetadataContractError("unknown history state")
     if session["state"] not in _SESSION_STATES:
         raise MetadataContractError("unknown session state")
+    # calendar_revision joins one composed revision per calendar source used
+    # by the series (base@derived:id+exc:rev, about 105 characters each), so
+    # it needs more room than a single identifier (issue 194).
     for key, maximum in (("logical_symbol", 64), ("source_symbol", 128),
-                         ("provenance_id", 256), ("calendar_revision", 256)):
+                         ("provenance_id", 256), ("calendar_revision", 4096)):
         if not isinstance(history[key], str) or not 0 < len(history[key]) <= maximum:
             raise MetadataContractError(f"invalid history {key}")
     if _PROVIDER.intersection(history):
