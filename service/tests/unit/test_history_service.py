@@ -1247,7 +1247,9 @@ def test_worker_status_gives_clean_series_ready_while_other_has_unknown_gap(tmp_
     with app.test_client() as http:
         body = http.get('/api/v1/rates/status').get_json()
 
-    assert body['ready'] is False  # aggregate unchanged: BTC has an unknown gap
+    # Issue 199: the unknown BTC gap is an annotation; it does not block.
+    assert body['ready'] is True
+    assert body['history_sessions']['BTC:H1']['gap_summary']['unknown'] == 1
     eth = body['history_sessions']['ETH:H1']
     assert eth['ready'] is True and eth['ready_reasons'] == []
     assert (eth['verified_from'], eth['verified_until']) == (

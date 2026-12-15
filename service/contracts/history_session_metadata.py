@@ -19,12 +19,14 @@ _ROOT = {"schema_version", "history", "session"}
 # Issue 189: optional per-series readiness, computed by the gateway from the
 # history fields. Old clients only read ``history`` and ``session``.
 _READINESS = {"ready", "ready_reasons", "verified_from", "verified_until"}
+# Issue 199: optional gap counts per classification. Monitoring only.
+_GAP_SUMMARY = "gap_summary"
+# Issue 199: readiness is collection only (collected and fresh). Gaps, the
+# session state and the calendar revision are annotations; they never make a
+# series not ready.
 READY_REASONS = (
     "heartbeat_stale",
     "state_not_ready",
-    "session_state_unknown",
-    "calendar_revision_unknown",
-    "no_verified_range",
 )
 _HISTORY_REQUIRED = {
     "state", "logical_symbol", "source_symbol", "timeframe", "bars", "minimum_bars",
@@ -55,7 +57,7 @@ def validate_history_session_metadata(payload: Mapping) -> dict:
     and raw broker account objects remain outside this boundary. ``dict``
     copies prevent callers mutating the object after validation.
     """
-    _object(payload, _ROOT, _ROOT | _READINESS, "metadata")
+    _object(payload, _ROOT, _ROOT | _READINESS | {_GAP_SUMMARY}, "metadata")
     readiness = set(payload) & _READINESS
     if readiness and readiness != _READINESS:
         raise MetadataContractError("incomplete series readiness")
@@ -126,6 +128,14 @@ def validate_history_session_metadata(payload: Mapping) -> dict:
         _validate_readiness(payload)
         result.update({key: payload[key] for key in _READINESS})
         result["ready_reasons"] = list(payload["ready_reasons"])
+    if _GAP_SUMMARY in payload:
+        summary = payload[_GAP_SUMMARY]
+        if (not isinstance(summary, Mapping) or set(summary) != _GAP_CLASSES
+                or any(isinstance(value, bool) or not isinstance(value, int)
+                       for value in summary.values())
+                or dict(summary) != gap_summary(history["gaps"])):
+            raise MetadataContractError("gap_summary disagrees with history gaps")
+        result[_GAP_SUMMARY] = dict(summary)
     return result
 
 
@@ -143,8 +153,8 @@ def _validate_readiness(payload: Mapping) -> None:
     if (bounds[0] is None) != (bounds[1] is None):
         raise MetadataContractError("incomplete verified range")
     if bounds[0] is None:
-        if ready:
-            raise MetadataContractError("ready series needs a verified range")
+        # Issue 199: the verified range is information only. A ready series
+        # may have no verified range.
         return
     try:
         start, end = (_utc(value) for value in bounds)
@@ -167,8 +177,21 @@ def _wire(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
 
 
+def gap_summary(gaps) -> dict:
+    """Count gaps per classification (issue 199). Every class is present."""
+    counts = {name: 0 for name in sorted(_GAP_CLASSES)}
+    for gap in gaps or ():
+        classification = gap.get("classification") if isinstance(gap, Mapping) else None
+        counts[classification if classification in counts else "unknown"] += 1
+    return counts
+
+
 def verified_range(history: Mapping) -> tuple[str | None, str | None]:
     """Return the longest tail of the series where every gap is expected.
+
+    Information only (issue 199): it does not gate ``ready`` and does not
+    limit which bars a client may use. All bars from ``effective_from`` to
+    ``effective_until`` are usable.
 
     The range starts at the first bar after the last gap that is not an
     ``expected_session_break`` (or at ``effective_from`` when there is no
@@ -198,11 +221,13 @@ def verified_range(history: Mapping) -> tuple[str | None, str | None]:
 
 
 def series_readiness(history: Mapping, fresh: bool) -> dict:
-    """Return the per-series readiness fields (issue 189).
+    """Return the per-series readiness fields (issue 199, was issue 189).
 
-    ``ready`` is true only when the heartbeat is fresh, the cache state is
-    ``ready``, ``session_state`` and ``calendar_revision`` are known, and the
-    series has a verified range. It does not require an open session.
+    ``ready`` is true when the heartbeat is fresh and the cache state is
+    ``ready``: the data is collected and fresh. Gaps, ``session_state`` and
+    ``calendar_revision`` do not change it. ``verified_from`` and
+    ``verified_until`` are information only, and ``gap_summary`` counts the
+    gaps per classification for monitoring.
     """
     verified_from, verified_until = verified_range(history)
     reasons = []
@@ -210,22 +235,16 @@ def series_readiness(history: Mapping, fresh: bool) -> dict:
         reasons.append("heartbeat_stale")
     if history.get("state") != "ready":
         reasons.append("state_not_ready")
-    if history.get("session_state") not in {"open", "closed"}:
-        reasons.append("session_state_unknown")
-    revision = history.get("calendar_revision")
-    if not isinstance(revision, str) or not revision.strip() or revision == "unknown":
-        reasons.append("calendar_revision_unknown")
-    if verified_from is None:
-        reasons.append("no_verified_range")
     return {
         "ready": not reasons,
         "ready_reasons": reasons,
         "verified_from": verified_from,
         "verified_until": verified_until,
+        "gap_summary": gap_summary(history.get("gaps")),
     }
 
 
 __all__ = [
-    "MetadataContractError", "READY_REASONS", "series_readiness",
+    "MetadataContractError", "READY_REASONS", "gap_summary", "series_readiness",
     "validate_history_session_metadata", "verified_range",
 ]

@@ -19,6 +19,7 @@ from service.infrastructure.status.component_status import (
     atomic_write_status,
 )
 from service.infrastructure.mt5.evidence import EvidenceState, EvidenceStore
+from service.infrastructure.observability import metrics as default_metrics
 
 class HistoryService:
     SUPPORTED_TIMEFRAMES = {
@@ -118,6 +119,10 @@ class HistoryService:
         # Monotonic time of the last full-depth MT5 read per series. A worker
         # restart has none, so its first cycle reads the full depth again.
         self._last_full_fetch = {}
+        # Issue 199: gap monitoring. Gaps already reported per series, keyed by
+        # (start, end). In memory only: a restart may report a gap once more.
+        self.metrics = default_metrics
+        self._reported_gaps = {}
         os.makedirs(self.data_path, exist_ok=True)
 
     def _get_timeframe_attr(self, tf_str):
@@ -624,6 +629,44 @@ class HistoryService:
             })
         return gaps
 
+    def _report_new_gaps(self, symbol, timeframe, gaps):
+        """Alert once per new gap that is not an expected session break.
+
+        Issue 199: a gap is an annotation and an alert. It never changes
+        readiness or stops collection. Each gap is reported once per worker
+        process: one metric increment and one warning log line. Gaps that
+        leave the series (retention, backfill) are forgotten, so the set
+        stays bounded. Any failure here is swallowed: monitoring must not
+        break the collection cycle.
+        """
+        try:
+            current = {}
+            for gap in gaps or ():
+                if not isinstance(gap, dict):
+                    continue
+                current[(gap.get('start'), gap.get('end'))] = gap
+            seen = self._reported_gaps.get((symbol, timeframe), set())
+            for key, gap in current.items():
+                classification = gap.get('classification')
+                if key in seen or classification == 'expected_session_break':
+                    continue
+                seen.add(key)
+                try:
+                    self.metrics.history_gap_alerts_total.labels(
+                        symbol=symbol, timeframe=timeframe,
+                        classification=str(classification),
+                    ).inc()
+                except Exception:
+                    pass
+                print(
+                    f'[{datetime.now()}] WARNING history gap symbol={symbol} '
+                    f'timeframe={timeframe} classification={classification} '
+                    f'start={key[0]} end={key[1]}'
+                )
+            self._reported_gaps[(symbol, timeframe)] = seen & set(current)
+        except Exception as exc:
+            print(f'[{datetime.now()}] Gap monitoring failed for {symbol} {timeframe}: {exc}')
+
     @classmethod
     def _validate_bars(cls, frame, timeframe, now):
         if frame.empty:
@@ -1046,6 +1089,7 @@ class HistoryService:
                     if rates.empty:
                         details['detail'] = 'MT5 returned no history bars'
                     self._set_status(symbol, tf_str, status, **details)
+                    self._report_new_gaps(symbol, tf_str, details.get('gaps'))
                     if full_fetch_at is not None and status == 'ready':
                         self._last_full_fetch[(symbol, tf_str)] = full_fetch_at
                     print(
