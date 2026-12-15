@@ -11,6 +11,10 @@
 # No entries yet. Past 2026 holiday gaps have no saved notice, so they stay
 # cache_backfill_gap (decision D2). Add 2026-12-24/25 and 2026-12-31/
 # 2027-01-01 only when the broker notice is saved.
+#
+# derived_revisions (issue 194): the 2026 US DST summer schedule, attested by
+# the operator. Proof: proofs/2026-summer-bar-shape.json. coverage does not
+# limit these entries. See README.md "Derived revisions".
 schema: 1
 server: Exness-MT5Trial5
 timezone: UTC
@@ -18,3 +22,112 @@ coverage:
   from: "2026-12-14"
   until: "2027-02-12"
 exceptions: []
+derived_revisions:
+  - id: 2026-summer-xau
+    kind: derived_revision
+    symbols: [XAUUSDm]
+    base_revision: "8723088b2acc97da165686b36713fe0e7cea0ca98d1baf9f981ad6743d3dae7f"
+    shift_seconds: -3600
+    valid_from: "2026-03-08T07:00:00Z"
+    valid_until: "2026-11-01T06:00:00Z"
+    tzdata: {zone: America/New_York, version: "2026a"}
+    evidence:
+      - type: bar_shape_proof
+        series: XAUUSDm|M5
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: ["2026-03-29T07:00:00Z"]
+        bars_digest: "sha256:3b8499508ef009e156cf78d4d4f2713a4be5318bb20080bbd06215f26bb4543f"
+        proof_id: "7b22201d188308d8431d46a3cb28d28f29dfae8ae2dfdd5f551f8512b9465374"
+        ref: "proofs/2026-summer-bar-shape.json (33/34 weeks)"
+      - type: bar_shape_proof
+        series: XAUUSDm|M15
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: ["2026-03-29T07:00:00Z"]
+        bars_digest: "sha256:625cfb1dd8a11adcc120a3837b292958012badd93319147fded5252d89f5b8a8"
+        proof_id: "b9c31a3bcea4d0879b864903562369daa623fac32b0429ad68d08c53df5c79a8"
+        ref: "proofs/2026-summer-bar-shape.json (33/34 weeks)"
+      - type: bar_shape_proof
+        series: XAUUSDm|H1
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: ["2026-03-29T07:00:00Z"]
+        bars_digest: "sha256:dddcd7ff7a76033b92e51f4d76ed0dc81b0c0488349accd7dafbce74a03560da"
+        proof_id: "137ca279ca5c7e3165c0d8fc5caee4717c9b53f05e45c596e28a5197c5a1fb8a"
+        ref: "proofs/2026-summer-bar-shape.json (33/34 weeks)"
+    approved_by: "DS-Jerry-in-Taiwan (PR approval, issue 194)"
+    approved_at: "2026-12-15"
+    note: "Observed MT5 schedule shifted -1 h for US DST. Inference, not a published schedule (issue 190 D3)."
+  - id: 2026-summer-eur
+    kind: derived_revision
+    symbols: [EURUSDm]
+    base_revision: "8840db8a793d02a18b822c640987b8df3ca7cc2770cb98a9f350923f1899284e"
+    shift_seconds: -3600
+    valid_from: "2026-03-08T07:00:00Z"
+    valid_until: "2026-11-01T06:00:00Z"
+    tzdata: {zone: America/New_York, version: "2026a"}
+    evidence:
+      - type: bar_shape_proof
+        series: EURUSDm|M5
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: []
+        bars_digest: "sha256:9d55d4a1334d1e62f9bbde01fc74290c9d5c28802a875c707a9eafadb6eb5fbb"
+        proof_id: "c3bddd3f810e55fb26dde04e444301c247b900fb4cb65781210489a7fd093dd0"
+        ref: "proofs/2026-summer-bar-shape.json (34/34 weeks)"
+      - type: bar_shape_proof
+        series: EURUSDm|M15
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: []
+        bars_digest: "sha256:538bc0df6420005f9b5982f26e44f43ba491983cd69c4546c350d6e050e6a810"
+        proof_id: "1aff0582b19459dc652dc8d9a1a0be6e4e015b8506512d4a64384be920ed5675"
+        ref: "proofs/2026-summer-bar-shape.json (34/34 weeks)"
+      - type: bar_shape_proof
+        series: EURUSDm|H1
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: []
+        bars_digest: "sha256:1332d014a0f91675521975f5457226404d24803718a1f1225a95bd32d02b765f"
+        proof_id: "c3658f01401c5aa0cec873a8397a6bd446f39cdaaa04d3cf19784d52563179c4"
+        ref: "proofs/2026-summer-bar-shape.json (34/34 weeks)"
+    approved_by: "DS-Jerry-in-Taiwan (PR approval, issue 194)"
+    approved_at: "2026-12-15"
+    note: "Observed MT5 schedule shifted -1 h for US DST. Inference, not a published schedule (issue 190 D3)."
+  - id: 2026-summer-gbp
+    kind: derived_revision
+    symbols: [GBPUSDm]
+    base_revision: "4c88fdecda07784eb71e8fbb7e27b09a58ebaaf63ef93dcd60806180b53cafbd"
+    shift_seconds: -3600
+    valid_from: "2026-03-08T07:00:00Z"
+    valid_until: "2026-11-01T06:00:00Z"
+    tzdata: {zone: America/New_York, version: "2026a"}
+    evidence:
+      - type: bar_shape_proof
+        series: GBPUSDm|M5
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: ["2026-03-08T07:00:00Z"]
+        bars_digest: "sha256:785d2cef01a3f70b6c9282b5c99b88adcde8bbe46dc43bb293342cbea0b72369"
+        proof_id: "3367c7c36313a74f56285f72a36b190a689200defc22e72b62546ba4e60ef1ef"
+        ref: "proofs/2026-summer-bar-shape.json (33/34 weeks)"
+      - type: bar_shape_proof
+        series: GBPUSDm|M15
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: []
+        bars_digest: "sha256:a7f1e45942e02dcf04ae503cc216f27ab17fdc14c25b1a7f07b117c250bc7f4d"
+        proof_id: "c4dafefe35dc9270ba799368fdd9f41baabb4eef9fdddab94be9df833e2dc0e0"
+        ref: "proofs/2026-summer-bar-shape.json (34/34 weeks)"
+      - type: bar_shape_proof
+        series: GBPUSDm|H1
+        proven_from: "2026-03-08T07:00:00Z"
+        proven_until: "2026-11-01T06:00:00Z"
+        failed_weeks: []
+        bars_digest: "sha256:98f1f134456e4469be0d032ef23291f1cc8f98ad58edaaf9227e2ad6e54a4574"
+        proof_id: "bb22d135a7afaa21bf925ff0184156e3a5bd29d3eeae8625dddc66b7235aab80"
+        ref: "proofs/2026-summer-bar-shape.json (34/34 weeks)"
+    approved_by: "DS-Jerry-in-Taiwan (PR approval, issue 194)"
+    approved_at: "2026-12-15"
+    note: "Observed MT5 schedule shifted -1 h for US DST. Inference, not a published schedule (issue 190 D3)."

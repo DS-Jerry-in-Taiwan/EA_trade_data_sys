@@ -26,6 +26,16 @@ Issue 190: before ``first_seen`` a gap may still be classified when a
 :mod:`retro_schedule` record proves, from the bars themselves, that the same
 revision held back to ``valid_from``. Such answers carry the source suffix
 ``+retro:bar-shape`` and the revision ``<R>@retro:<proof_id[:12]>``.
+
+Issue 194: the composer may pass ``derived``, a
+:class:`~.derived_schedule.DerivedWindow` from an operator-attested entry in
+the broker exceptions file. It is used only for a gap outside the observed and
+retro windows, only when the schedule in use is the entry's base revision,
+and only inside the proven range of the entry. Before the entry's ``cut`` the
+base sessions move by ``shift_seconds``; a gap that crosses ``cut`` is judged
+piecewise and needs the base revision proven from ``cut`` on. Such answers
+carry the source suffix ``+derived:operator-attested`` and the revision
+``<R>@derived:<entry id>``.
 """
 from __future__ import annotations
 
@@ -40,6 +50,7 @@ from typing import Callable, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .calendar import CalendarObservation, normalize_utc
+from .derived_schedule import DERIVED_SOURCE, DerivedWindow, piecewise_sessions
 from .retro_schedule import PROOF_TIMEFRAME, RETRO_SOURCE, usable_record
 
 SOURCE = "mt5:mql5-session"
@@ -217,7 +228,8 @@ class QuoteScheduleSessionProvider:
                                    source=SOURCE, revision=revision or "unknown", reason=reason)
 
     def __call__(self, symbol: str, start: datetime, end: datetime, timeframe: str, *,
-                 extra_closed=(), expected_server: str | None = None) -> CalendarObservation:
+                 extra_closed=(), expected_server: str | None = None,
+                 derived: DerivedWindow | None = None) -> CalendarObservation:
         start, end = normalize_utc(start, "start"), normalize_utc(end, "end")
         if end <= start:
             raise ValueError("gap end must be after start")
@@ -244,18 +256,29 @@ class QuoteScheduleSessionProvider:
             last_seen = normalize_utc(segment["last_seen"], "last_seen")
         except (KeyError, TypeError, ValueError):
             return self._unknown(start, end, revision, "schedule_window_invalid")
-        source, published = SOURCE, revision
+        source, published, shift = SOURCE, revision, None
         if not (first_seen <= start and end <= last_seen):
             # Issue 190: only the current segment can be extended, and only
             # by a proof anchored exactly at its first_seen.
             retro = self._retro_window(server, symbol, timeframe, revision, first_seen)
-            if retro is None or not (retro[0] <= start and end <= last_seen):
+            if retro is not None and retro[0] <= start and end <= last_seen:
+                source, published = f"{SOURCE}+{RETRO_SOURCE}", f"{revision}@retro:{retro[1][:12]}"
+            elif derived is None:
                 return self._unknown(start, end, revision, "outside_observed_schedule_window")
-            source, published = f"{SOURCE}+{RETRO_SOURCE}", f"{revision}@retro:{retro[1][:12]}"
+            else:
+                covered_from = retro[0] if retro is not None else first_seen
+                reason = self._derived_misfit(derived, revision, start, end, covered_from, last_seen)
+                if reason:
+                    return self._unknown(start, end, revision, reason)
+                shift = (derived.shift_seconds, normalize_utc(derived.cut, "cut"))
+                source, published = f"{SOURCE}+{DERIVED_SOURCE}", f"{revision}@derived:{derived.id}"
+                if end > shift[1] and retro is not None and start < first_seen:
+                    published += f"@retro:{retro[1][:12]}"
         try:
             closed = tuple((normalize_utc(lo, "extra_closed"), normalize_utc(hi, "extra_closed"))
                            for lo, hi in extra_closed)
-            touches_session = self._missing_bars_touch_sessions(start, end, step, sessions, zone, closed)
+            touches_session = self._missing_bars_touch_sessions(start, end, step, sessions, zone, closed,
+                                                                shift=shift)
         except (TypeError, ValueError, KeyError):
             return self._unknown(start, end, revision, "schedule_invalid")
         if touches_session:
@@ -263,6 +286,33 @@ class QuoteScheduleSessionProvider:
                                        source=source, revision=published, reason="scheduled_quote_session")
         return CalendarObservation(state="closed", effective_from=start, effective_until=end,
                                    source=source, revision=published, reason="weekly_quote_session_break")
+
+    @staticmethod
+    def _derived_misfit(derived, revision, start, end, covered_from, last_seen) -> str:
+        """Empty when ``derived`` may classify ``[start, end)``; else the reason."""
+        if not isinstance(derived, DerivedWindow):
+            return "derived_schedule_invalid"
+        if derived.base_revision != revision:
+            return "derived_base_revision_mismatch"
+        try:
+            proven_from = normalize_utc(derived.proven_from, "proven_from")
+            proven_until = normalize_utc(derived.proven_until, "proven_until")
+            cut = normalize_utc(derived.cut, "cut")
+            excluded = [(normalize_utc(lo, "excluded"), normalize_utc(hi, "excluded"))
+                        for lo, hi in derived.excluded]
+        except (TypeError, ValueError):
+            return "derived_schedule_invalid"
+        if start < proven_from or start >= proven_until:
+            return "outside_derived_proof"
+        if any(lo < end and start < hi for lo, hi in excluded):
+            return "derived_proof_week_failed"
+        if end <= proven_until:
+            return ""
+        # Crossing the end of the derived period: the base revision must be
+        # proven from the cut on, with no unproven time in between.
+        if proven_until == cut and covered_from <= cut and end <= last_seen:
+            return ""
+        return "outside_derived_proof"
 
     def current_session(self, symbol: str, at: datetime | None = None, *,
                         expected_server: str | None = None) -> CalendarObservation:
@@ -317,7 +367,8 @@ class QuoteScheduleSessionProvider:
             day += timedelta(days=1)
 
     @classmethod
-    def _missing_bars_touch_sessions(cls, start, end, step, sessions, zone, extra_closed=()) -> bool:
+    def _missing_bars_touch_sessions(cls, start, end, step, sessions, zone, extra_closed=(),
+                                     shift=None) -> bool:
         """True when any absent bar interval overlaps a scheduled session.
 
         Bars exist at ``start`` and ``end``; the absent bars cover
@@ -325,12 +376,18 @@ class QuoteScheduleSessionProvider:
         its interval, so any overlap with a session means a bar was expected.
         ``extra_closed`` intervals (broker exceptions) are removed from the
         sessions first: a session that they cover fully expects no bar.
+        ``shift`` is ``(seconds, cut)`` of a derived schedule (issue 194).
         """
         missing_from = start + step
         if missing_from >= end:
             return False
         closed = sorted(extra_closed)
-        for open_at, close_at in cls._open_intervals(missing_from, end, sessions, zone):
+        if shift is None:
+            intervals = cls._open_intervals(missing_from, end, sessions, zone)
+        else:
+            intervals = [(datetime.fromtimestamp(lo, tz=timezone.utc), datetime.fromtimestamp(hi, tz=timezone.utc))
+                         for lo, hi in piecewise_sessions(missing_from, end, sessions, zone, shift[0], shift[1])]
+        for open_at, close_at in intervals:
             lower, upper = max(open_at, missing_from), min(close_at, end)
             if lower >= upper:
                 continue

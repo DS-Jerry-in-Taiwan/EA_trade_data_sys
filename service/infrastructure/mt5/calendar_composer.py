@@ -16,12 +16,18 @@ open       gap outside coverage                 open, revision
                                                 ``...+exc:out-of-coverage``
 =========  ===================================  ==============================
 
+Issue 194: when MT5 answers ``unknown`` only because the gap lies before the
+observed (and retro) window, an active ``derived_revisions`` entry of the file
+may supply the schedule for that past period. The MT5 provider then
+classifies again with that derived schedule; every check stays on its side,
+and any failure keeps ``unknown``.
+
 Other broker sources (``BrokerSessionCalendarAdapter``) are kept for tests
 only and use the older agree-or-unknown rule.
 """
 from __future__ import annotations
 from datetime import datetime
-from .broker_exceptions import BrokerExceptionCalendar
+from .broker_exceptions import NO_DERIVED, BrokerExceptionCalendar
 from .calendar import BrokerSessionCalendar, CalendarObservation, UnconfiguredCalendar, UnknownCalendar, normalize_utc
 
 EXCEPTIONS_SOURCE = "broker:exceptions"
@@ -68,6 +74,19 @@ class CalendarEvidenceComposer:
             mt5 = self.mt5_sessions.classify_gap(symbol, start, end, timeframe, expected_server=server)
         except Exception as exc:  # a source without issue 191 options fails closed
             return unknown(f"mt5+{EXCEPTIONS_SOURCE}", f"calendar evidence incomplete: {exc}")
+        options = {"expected_server": server}
+        if (mt5.state == "unknown" and mt5.revision != "unknown"
+                and mt5.reason == "outside_observed_schedule_window"):
+            window, why = exceptions.derived_window(symbol, timeframe, start, end)
+            if window is None and why != NO_DERIVED:
+                return unknown(f"{mt5.source}+{EXCEPTIONS_SOURCE}",
+                               f"calendar evidence incomplete: {mt5.reason}; {why}")
+            if window is not None:
+                options["derived"] = window
+                try:
+                    mt5 = self.mt5_sessions.classify_gap(symbol, start, end, timeframe, **options)
+                except Exception as exc:
+                    return unknown(f"mt5+{EXCEPTIONS_SOURCE}", f"calendar evidence incomplete: {exc}")
         source = f"{mt5.source}+{EXCEPTIONS_SOURCE}"
         if mt5.state == "unknown" or mt5.revision == "unknown":
             # Holidays never classify alone: the MT5 side proves the schedule.
@@ -85,7 +104,7 @@ class CalendarEvidenceComposer:
             return result(mt5.state, mt5.reason)
         try:
             joined = self.mt5_sessions.classify_gap(
-                symbol, start, end, timeframe, expected_server=server,
+                symbol, start, end, timeframe, **options,
                 extra_closed=tuple((item.closed_from, item.closed_until) for item in answer.exceptions),
             )
         except Exception as exc:
