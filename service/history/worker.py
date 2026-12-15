@@ -1000,9 +1000,13 @@ class HistoryService:
                         )
                         details['calendar_gaps'] = calendar_evidence
                         if calendar_evidence:
+                            # Only known revisions name the schedule. An
+                            # ``unknown`` gap answer carries no revision; the
+                            # gap itself stays ``unknown`` and still bounds the
+                            # verified range (issue 189), so nothing is lost.
                             revisions = sorted({
                                 str(item.get('revision')) for item in calendar_evidence
-                                if item.get('revision')
+                                if item.get('revision') and item.get('revision') != 'unknown'
                             })
                             details['calendar_revision'] = ','.join(revisions) or 'unknown'
                             # Issue 183: gap evidence describes past gaps. It
@@ -1019,8 +1023,10 @@ class HistoryService:
                             observation = None
                         if isinstance(observation, CalendarObservation) and observation.state != 'unknown':
                             details['session_state'] = observation.state
-                            if not calendar_evidence and not details['gaps']:
-                                # A gap-free series names the schedule in use.
+                            if details.get('calendar_revision', 'unknown') == 'unknown':
+                                # A series with no known gap revision (gap-free,
+                                # or only ``unknown`` gaps) names the schedule
+                                # in use now.
                                 details['calendar_revision'] = observation.revision
                             details['calendar_session'] = {
                                 'state': observation.state,
