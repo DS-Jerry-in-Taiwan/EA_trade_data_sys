@@ -113,6 +113,9 @@ class HistoryService:
         self._cycle_published = False
         self._verified_gaps = {}
         self._staged_gaps = {}
+        # Issue 204: gaps verified under the current session whose hourly
+        # certificate expired and that wait for a bounded recheck.
+        self._recheck_gaps = {}
         # Calendar evidence is memoized with the same one-hour horizon as gap
         # certificates so status metadata remains useful on later refreshes.
         self._calendar_gap_evidence = {}
@@ -435,11 +438,19 @@ class HistoryService:
         self._staged_gaps[key] = (identity, staged, staged_at)
         remembered_identity, remembered, verified_at = self._verified_gaps.get(key, (None, set(), 0))
         remembered_metadata = self._calendar_gap_evidence.get(key, {})
+        recheck_identity, recheck = self._recheck_gaps.get(key, (None, set()))
+        if recheck_identity != identity:
+            recheck = set()
         if remembered_identity != identity or time.monotonic() - verified_at >= 3600:
+            # Issue 204: an expired certificate of the same session is due
+            # for a recheck, not unverified. A new session voids them all.
+            recheck = recheck | remembered if remembered_identity == identity else set()
             remembered = set()
             verified_at = time.monotonic()
             remembered_metadata = {}
+        self._recheck_gaps[key] = (identity, recheck)
         active = set()
+        deferred = set()
         additions = []
         gap_metadata = []
         duration = self.SUPPORTED_TIMEFRAMES[timeframe]
@@ -502,6 +513,11 @@ class HistoryService:
                     self._verified_gaps[key] = (identity, remembered, verified_at)
                     continue
             if calls >= 8 or time.monotonic() >= deadline:
+                if signature in recheck:
+                    # Already verified under this session: keep it and
+                    # recheck it in a later bounded cycle (issue 204).
+                    deferred.add(signature)
+                    continue
                 raise ValueError('history gap verification budget exhausted')
             if right['time'] - left['time'] > duration * self._retention_count(timeframe) * 32:
                 raise ValueError('history gap exceeds bounded verification span')
@@ -561,7 +577,9 @@ class HistoryService:
                 if b['time'] - a['time'] > duration:
                     active.add(tuple((row['time'], *(row[c] for c in ('open', 'high', 'low', 'close')))
                                      for row in (a, b)))
-        self._verified_gaps[key] = (identity, active, verified_at if remembered else time.monotonic())
+        self._recheck_gaps[key] = (identity, deferred)
+        self._verified_gaps[key] = (identity, active - deferred,
+                                    verified_at if remembered else time.monotonic())
         self._calendar_gap_evidence[key] = {
             signature: remembered_metadata[signature]
             for signature in active
