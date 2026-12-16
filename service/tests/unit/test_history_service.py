@@ -469,6 +469,49 @@ def test_many_broker_closures_make_progress_without_partial_publication(tmp_path
     assert len(calls) == 19
 
 
+def test_expired_gap_certificates_are_rechecked_without_losing_readiness(tmp_path):
+    """Issue 204: an hourly certificate expiry must not turn a ready series
+    into ``error`` while its already verified gaps wait for a recheck."""
+    rows = [_bar(pd.Timestamp('2026-09-01T00:00:00Z') + pd.Timedelta(hours=i))
+            for i in range(20)]
+    config = tmp_path / 'settings.yaml'
+    _write_config(config, tmp_path / 'history', timeframes=['M15'],
+                  minimum_bars={'M15': 20}, retention_margin_bars=0)
+    client = FakeMT5Client(rows)
+    client.session_guard = SimpleNamespace(generation=1)
+    worker = HistoryService(config_path=config, mt5_client=client)
+    calls = []
+    original = client.mt5.copy_rates_range
+    client.mt5.copy_rates_range = lambda *args: (calls.append(args), original(*args))[1]
+    now = datetime(2026, 9, 8, 12, tzinfo=timezone.utc)
+    for _ in range(3):
+        worker.fetch_incremental(now=now)
+    assert len(calls) == 19
+    assert worker.get_sync_status()['BTC:M15']['state'] == 'ready'
+
+    def expire():
+        identity, gaps, _ = worker._verified_gaps[('BTC', 'M15')]
+        worker._verified_gaps[('BTC', 'M15')] = (identity, gaps, time.monotonic() - 3601)
+
+    expire()
+    # Each cycle still rechecks at most 8 gaps; the rest wait, and the
+    # series stays ready on their earlier certificates.
+    for expected in (27, 35, 38, 38):
+        worker.fetch_incremental(now=now)
+        assert len(calls) == expected
+        assert worker.get_sync_status()['BTC:M15']['state'] == 'ready'
+    # Every gap was rechecked once, in order, before any repeats.
+    rechecked = [args[2] for args in calls[19:]]
+    assert len(set(rechecked)) == 19
+
+    # A session change voids all certificates: unverified gaps fail closed.
+    expire()
+    client.session_guard.generation += 1
+    worker.fetch_incremental(now=now)
+    assert len(calls) == 46
+    assert worker.get_sync_status()['BTC:M15']['state'] == 'error'
+
+
 @pytest.mark.parametrize('reset', [None, 'session', 'expiry'])
 def test_many_real_gaps_stage_bounded_authoritative_rows(tmp_path, reset):
     full = [_bar(pd.Timestamp('2026-09-01T00:00:00Z') + pd.Timedelta(minutes=15*i))
