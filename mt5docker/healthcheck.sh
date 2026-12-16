@@ -17,3 +17,9 @@ rpyc_is_listening || exit 1
 pgrep -x openbox >/dev/null || exit 1
 pgrep -x pcmanfm >/dev/null || exit 1
 pgrep -x tint2 >/dev/null || exit 1
+# A staged LiveUpdate payload does not fail health (issue 184). Report it in
+# the probe output (docker inspect .State.Health.Log) so it is not hidden.
+if staged_build="$(terminal_staged_build "${MT5_READY_SNAPSHOT:-/run/mt5-server/terminal-ready.snapshot}")"; then
+    echo "MT5 build $staged_build is staged; it installs at the next terminal restart"
+fi
+exit 0
