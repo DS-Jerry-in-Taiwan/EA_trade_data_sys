@@ -2,6 +2,12 @@
 PROC_ROOT="${PROC_ROOT:-/proc}"
 MT5_STARTUP_PATTERN='(^|[[:space:]])Startup[[:space:]]+successfully[[:space:]]+initialized[[:space:]]+from[[:space:]]+start[[:space:]]+config([[:space:]]|$)|(^|[[:space:]])Terminal[[:space:]]+.*build[[:space:]]+[0-9]+[[:space:]]+started([[:space:]]|$)'
 
+# LiveUpdate logs a downloaded terminal payload as
+#   LiveUpdate '<...>\liveupdate\mt5clw64.<build>' saved
+# The payload installs only at the next terminal start. Matched lowercase,
+# after awk turns every backslash into a slash (no escapes in -v values).
+MT5_STAGED_PAYLOAD_PATTERN="/liveupdate/mt5clw64[.][0-9]+'[[:space:]]+saved[[:space:]]*$"
+
 read_process_exe() { IFS= read -r -d '' REPLY < "$1"; }
 read_process_cmdline() { tr '\0' ' ' < "$1"; }
 
@@ -314,14 +320,32 @@ terminal_blocking_update_lines() {
     # Only recognized passive events are safe. Installation/required/failed
     # and ambiguous LiveUpdate messages remain fail closed. Passive messages
     # never clear an earlier blocking event; only normal Startup does that.
-    awk '{
+    awk -v staged_pattern="$MT5_STAGED_PAYLOAD_PATTERN" '{
         line=tolower($0)
         candidate=(line ~ /live[[:space:]]*update|update[[:space:]]+(required|failed|in[[:space:]]+progress)|updat(e|ing)[[:space:]].*terminal/)
         if (!candidate) next
         blocking=(line ~ /required|mandatory|install|updater|[-\/]update([[:space:]"\r]|$)|restart|reboot|prompt|failed|failure|error|launch|start(ing|ed)?[[:space:]].*terminal|in[[:space:]]+progress|updating[[:space:]].*terminal/)
         passive=(line ~ /download|check(ing)?[[:space:]]+(for[[:space:]]+)?update|new[[:space:]]+version|version.*available|up[[:space:]]+to[[:space:]]+date|no[[:space:]]+(new[[:space:]]+)?updates/)
-        if (blocking || !passive) print NR
+        # A staged payload is not installed and needs no action now. It is
+        # reported by terminal_staged_build, not treated as blocking.
+        path_line=line; gsub(/\\/, "/", path_line)
+        staged=(path_line ~ staged_pattern)
+        if (blocking || !(passive || staged)) print NR
     }'
+}
+
+terminal_staged_build() {
+    # Print the newest build that LiveUpdate saved after the last terminal
+    # Startup. Returns 1 when no staged payload waits for a restart.
+    local text startup_line
+    text="$(terminal_journal_text "$1")" || return 1
+    startup_line="$(printf '%s\n' "$text" | grep -Ein "$MT5_STARTUP_PATTERN" | tail -1 | cut -d: -f1 || true)"
+    printf '%s\n' "$text" | awk -v after="${startup_line:-0}" -v staged_pattern="$MT5_STAGED_PAYLOAD_PATTERN" '
+        NR > after {
+            line=tolower($0); gsub(/\\/, "/", line)
+            if (line ~ staged_pattern && match(line, /mt5clw64[.][0-9]+/)) build=substr(line, RSTART + 9, RLENGTH - 9)
+        }
+        END { if (build == "") exit 1; print build }'
 }
 
 terminal_update_pending() {
