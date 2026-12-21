@@ -146,3 +146,15 @@ def test_owner_disconnect_fails_closed():
     assert error.value.code == "owner_disconnected"
     assert client.ensure_connected() is False
 
+
+
+def test_owner_rejection_names_the_code_and_reason():
+    """A rejected request must not read as an unavailable owner (issue 206)."""
+    response = wire(None, ok=False, error={"code": "invalid_request", "message": "invalid count"})
+    client = OwnerClient(socket_factory=socket_factory_for(response, []))
+    with pytest.raises(OwnerClientError) as error:
+        client.call("status")
+    assert error.value.code == "invalid_request"
+    assert "invalid_request" in str(error.value)
+    assert "invalid count" in str(error.value)
+    assert "unavailable" not in str(error.value)
