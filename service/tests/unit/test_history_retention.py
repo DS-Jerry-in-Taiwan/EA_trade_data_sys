@@ -116,6 +116,26 @@ def test_repository_minimums_cover_90_days_of_a_7_day_market():
     assert -(-cfg.minimum_bars['M5'] // cfg.fetch_page_size) <= 10
 
 
+def test_repository_m5_depth_reaches_2026_03_01_for_a_5_day_market():
+    """Issue 206: XAUUSDm M5 must reach back to 2026-03-01T00:00:00Z.
+
+    Count the M5 bars of a 5-day, 23-hour market (Mon-Fri, 276 bars a day,
+    no holidays: an upper bound) from 2026-03-01 up to 2027-01-15, the
+    runway the research consumer has to pull the data after deployment.
+    The retained count must cover all of them, still stay below the MT5
+    terminal MaxBars (100000), and keep the full M5 read within the same
+    few positional pages that one fetch_timeout_seconds budget covers.
+    """
+    cfg = load_settings(REPO_SETTINGS).history_service
+    days = pd.date_range('2026-03-01', '2027-01-15', freq='D', inclusive='left')
+    trading_days = int((days.day_of_week < 5).sum())
+    needed = trading_days * 23 * 12
+    assert cfg.minimum_bars['M5'] >= needed, (trading_days, needed)
+    assert cfg.minimum_bars['M5'] + cfg.fetch_margin_bars + 1 <= 100_000
+    full_read = cfg.minimum_bars['M5'] + cfg.fetch_margin_bars + 1
+    assert -(-full_read // cfg.fetch_page_size) <= 7
+
+
 def test_cold_cycle_backfills_full_depth_in_pages(tmp_path):
     client = Client(_series('M5', 2000))
     service = _service(tmp_path, client, minimum=600)
