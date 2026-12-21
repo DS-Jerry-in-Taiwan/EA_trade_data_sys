@@ -382,7 +382,14 @@ class OwnerClient:
         if response.get("ok") is not True:
             error = response.get("error")
             code = error.get("code") if isinstance(error, Mapping) else "owner_error"
-            raise OwnerClientError(code or "owner_error")
+            code = code or "owner_error"
+            # Name the owner's code (and its fixed-text reason) so a rejected
+            # request is not reported as an unavailable owner.
+            reason = error.get("message") if isinstance(error, Mapping) else None
+            message = f"MT5 session owner rejected the request: {code}"
+            if isinstance(reason, str) and reason:
+                message = f"{message} ({reason})"
+            raise OwnerClientError(code, message)
         if "result" not in response:
             raise OwnerClientError("malformed_response")
         return response["result"]

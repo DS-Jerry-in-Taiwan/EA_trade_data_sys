@@ -113,7 +113,23 @@ def test_repository_minimums_cover_90_days_of_a_7_day_market():
     assert cfg.minimum_bars['D1'] == 200
     assert cfg.full_refresh_interval_seconds > 0
     # The full M5 depth is a few MT5 pages, not dozens.
-    assert -(-cfg.minimum_bars['M5'] // cfg.fetch_page_size) <= 10
+    assert -(-cfg.minimum_bars['M5'] // cfg.fetch_page_size) <= 14
+
+
+def test_repository_page_size_is_within_the_session_owner_cap():
+    """The owner rejects a read above MAX_HISTORY_COUNT bars (issue 206)."""
+    from service.infrastructure.mt5.session_owner import MAX_HISTORY_COUNT
+
+    cfg = load_settings(REPO_SETTINGS).history_service
+    assert 0 < cfg.fetch_page_size <= MAX_HISTORY_COUNT
+
+
+def test_page_size_above_the_owner_cap_is_refused(tmp_path):
+    from service.infrastructure.mt5.session_owner import MAX_HISTORY_COUNT
+
+    with pytest.raises(ValueError, match='fetch_page_size'):
+        _service(tmp_path, Client(_series('M5', 10)), minimum=5,
+                 fetch_page_size=MAX_HISTORY_COUNT + 1)
 
 
 def test_repository_m5_depth_reaches_2026_03_01_for_a_5_day_market():
@@ -133,7 +149,7 @@ def test_repository_m5_depth_reaches_2026_03_01_for_a_5_day_market():
     assert cfg.minimum_bars['M5'] >= needed, (trading_days, needed)
     assert cfg.minimum_bars['M5'] + cfg.fetch_margin_bars + 1 <= 100_000
     full_read = cfg.minimum_bars['M5'] + cfg.fetch_margin_bars + 1
-    assert -(-full_read // cfg.fetch_page_size) <= 7
+    assert -(-full_read // cfg.fetch_page_size) <= 14
 
 
 def test_cold_cycle_backfills_full_depth_in_pages(tmp_path):

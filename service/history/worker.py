@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from service.config import Settings, load_settings
 from service.history.repository import history_storage_id
 from service.infrastructure.mt5.client_factory import build_mt5_client
+from service.infrastructure.mt5.session_owner import MAX_HISTORY_COUNT
 from service.infrastructure.mt5.session import AccountSessionTransition, session_identity
 from service.infrastructure.mt5.calendar import CalendarObservation, normalize_utc
 from service.infrastructure.status.component_status import (
@@ -81,6 +82,13 @@ class HistoryService:
             raise ValueError('retention_margin_bars must be non-negative')
         if self.fetch_page_size <= 0:
             raise ValueError('fetch_page_size must be positive')
+        if self.fetch_page_size > MAX_HISTORY_COUNT:
+            # The session owner rejects any history read above this count, so
+            # a larger page fails every deep read (M5, M15) at runtime.
+            raise ValueError(
+                f'fetch_page_size must not exceed {MAX_HISTORY_COUNT} '
+                '(session owner per-request cap)'
+            )
         if self.fetch_timeout_seconds <= 0:
             raise ValueError('fetch_timeout_seconds must be positive')
         if self.full_refresh_interval_seconds <= 0:
