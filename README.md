@@ -52,6 +52,7 @@
 |:-----|:-----|:-----|
 | MT5 Terminal | Wine/Python | 數據源，透過 MetaTrader5 Python API |
 | RPyC Proxy (pymt5linux) | Python | 容器網路內的 MT5 橋接（8001 不對 host 公開） |
+| MT5 Session Owner | Python | 單一 MT5 連線擁有者；其他 process 經 `/run/trade-data/mt5-owner.sock` 送 allowlisted 請求（`service/infrastructure/mt5/session_owner.py`），每次歷史讀取最多 5000 根 |
 | MT5Client | Python | 各 process 自有、thread-safe 的統一連線管理 (`service/infrastructure/mt5/client.py`) |
 | TickService | Python | 唯一週期性 tick poller，透過 `/run/trade-data/ticks.sock` 發佈 versioned NDJSON |
 | HistoryService | Python | 獨立背景 worker；增量抓取、合併、去重並原子發佈 CSV 與 ready marker |
@@ -74,6 +75,31 @@
 8. 收到 `SIGTERM`/`SIGINT` 時 supervisor 要求三個 child graceful shutdown，逾時才強制終止；任何 child 意外退出會停止其餘 child 並讓容器非零退出。
 
 `/api/v1/health` 的 `ready` 只由即時資料 critical path 決定：IPC 已連線、Tick Service status 新鮮健康，且所有設定 symbol 都有 fresh tick。History Worker 異常會回報 `status: degraded`，但不阻塞即時資料 readiness；即時路徑未 ready 則 HTTP 503。health handler 不會觸發 MT5/RPyC request。
+
+### 歷史快取保留量與 readiness
+
+保留量設定在 `service/config/settings.yaml` 的 `history_service`。設定只在服務啟動時讀取，改完要重啟 `trade-data-service`。
+
+| Timeframe | `minimum_bars` | 約略涵蓋（FX/XAU，每週 5 天） | 說明 |
+|:----------|---------------:|:------------------------------|:-----|
+| M5 | 65000 | 約 325 天 | Issue #206：暫時調高，讓 XAUUSDm M5 回到 2026-03-01 以前。研究端已取完資料，之後可以調回 28800 |
+| M15 | 9600 | 約 140 天 | Issue #188：90 天保留量 |
+| H1 | 2400 | 約 140 天 | Issue #188 |
+| D1 | 200 | 約 280 天 | |
+
+- `fetch_page_size` 必須 ≤ 5000。Session owner 會拒絕超過 5000 根的單次讀取；History Worker 啟動時檢查這個上限，超過就拒絕啟動（#208）。完整 M5 讀取是 14 頁，共用一個 `fetch_timeout_seconds`（10 秒）預算。
+- 每個 series 的 `ready` 只看資料是否收齊且新鮮（Issue #199）。缺口只是附註，不會阻塞 `ready`，也不限制可用的 bar。
+- 重啟後，部分 series 的 M5 要幾輪（約 6–7 分鐘）重新驗證缺口才會回到 `ready`，期間 log 顯示 `history gap verification budget exhausted`。這是預期行為（#204、#205）。
+
+`/api/v1/rates/status` 的每個缺口有一個 `classification`：
+
+| Classification | 意思 |
+|:---------------|:-----|
+| `expected_session_break` | 休市時間表證明整段缺口都是休市 |
+| `cache_backfill_gap` | 時間表說是開市，但沒有 bar；Worker 已向 MT5 確認，MT5 也沒有 |
+| `unknown` | 這段時間沒有時間表證據，無法判斷。不代表資料遺失 |
+
+`cache_availability.<series>.gaps_verified` 只在**所有**缺口都是 `expected_session_break` 時為 `true`。時間表證據來自 MQL5 exporter 發佈的「目前」每週時間表，只涵蓋實際觀察到同一版時間表的期間（見 `/run/trade-data/quote-schedule-windows.json`）。所以較早的缺口通常是 `unknown`，保留量愈大的 series，`gaps_verified` 愈常是 `false`。這是資訊欄位，不影響 `ready`。
 
 ---
 
@@ -274,10 +300,13 @@ docker exec trade-data-service wine python /app/download.py
 | **v2.0** | **2026-05-17** | MT5Client 統一連線管理、HistoryService 穩定化 (83 行, -98% cycle time)、4 商品全追蹤 |
 | **v2.1** | **2026-06-13** | 只讀交易查詢 API、PostgreSQL ETL、Grafana 交易分析管道 |
 | **v3.1.0** | **2026-11-16** | 三容器 execution service、8091 execution contract、GET-only evidence、validity-bounded broker timestamp policy；history/calendar blockers 仍開放 |
+| v3.2.0 | 2026-12-05 | History session 與 cache provenance、UTC calendar 驗證、symbol mapping 綁定 MT5 帳號 |
+| v4.1.0 | 2026-12-06 | 發佈 Data API v1 OpenAPI contract 4.1.0 |
+| **v4.2.0** | **2026-12-24** | MT5 session owner、依 quote session 分類缺口、broker 例外日曆、per-series readiness、90 天保留量、M5 暫時保留到 65000 根、`fetch_page_size` 上限檢查 |
 
 ---
 
-*README v3.1.0 — Updated 2026-11-16*
+*README v4.2.0 — Updated 2026-12-24*
 
 ## Read-only replay export
 
