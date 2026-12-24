@@ -32,19 +32,16 @@ history_service:
   # FX/XAU trade 5 days a week (~5/7 of the bars per calendar day), so the
   # same count spans about 140 calendar days for them. D1 is unchanged.
   # MT5 terminal MaxBars is 100000, above every value here.
-  # Issue 206: M5 raised to 65000 so XAUUSDm M5 reaches 2026-03-01 for a
-  # one-time research backfill: 229 weekdays (2026-03-01 -> 2027-01-15) x
-  # 276 bars = 63204, plus margin. It applies to every symbol (no per-symbol
-  # override): about 325 days for FX/XAU, about 225 days for BTCUSDm. It may
-  # go back to 28800 once the research consumer has pulled the data.
+  # Issue 206: M5 was raised to 65000 for a one-time research backfill. The
+  # research consumer pulled the data (2026-12-23), so M5 is back at 28800.
   minimum_bars:
-    M5: 65000
+    M5: 28800
     M15: 9600
     H1: 2400
     D1: 200
   fetch_margin_bars: 20
-  # One MT5 page per 5000 bars: a full M5 read is 14 pages, not 131. Every
-  # page of one read shares one fetch_timeout_seconds budget (issue 206).
+  # One MT5 page per 5000 bars: a full M5 read is 6 pages, not 58. Every
+  # page of one read shares one fetch_timeout_seconds budget.
   # 5000 is the session owner's per-request cap (MAX_HISTORY_COUNT): a larger
   # page is rejected, and the history worker refuses to start with one.
   fetch_page_size: 5000

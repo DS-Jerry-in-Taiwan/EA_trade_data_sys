@@ -82,12 +82,12 @@
 
 | Timeframe | `minimum_bars` | 約略涵蓋（FX/XAU，每週 5 天） | 說明 |
 |:----------|---------------:|:------------------------------|:-----|
-| M5 | 65000 | 約 325 天 | Issue #206：暫時調高，讓 XAUUSDm M5 回到 2026-03-01 以前。研究端已取完資料，之後可以調回 28800 |
+| M5 | 28800 | 約 140 天 | Issue #188：90 天保留量。Issue #206 曾暫時調到 65000 做一次性研究回補，研究端取完資料後已調回 |
 | M15 | 9600 | 約 140 天 | Issue #188：90 天保留量 |
 | H1 | 2400 | 約 140 天 | Issue #188 |
 | D1 | 200 | 約 280 天 | |
 
-- `fetch_page_size` 必須 ≤ 5000。Session owner 會拒絕超過 5000 根的單次讀取；History Worker 啟動時檢查這個上限，超過就拒絕啟動（#208）。完整 M5 讀取是 14 頁，共用一個 `fetch_timeout_seconds`（10 秒）預算。
+- `fetch_page_size` 必須 ≤ 5000。Session owner 會拒絕超過 5000 根的單次讀取；History Worker 啟動時檢查這個上限，超過就拒絕啟動（#208）。完整 M5 讀取是 6 頁，共用一個 `fetch_timeout_seconds`（10 秒）預算。
 - 每個 series 的 `ready` 只看資料是否收齊且新鮮（Issue #199）。缺口只是附註，不會阻塞 `ready`，也不限制可用的 bar。
 - 重啟後，部分 series 的 M5 要幾輪（約 6–7 分鐘）重新驗證缺口才會回到 `ready`，期間 log 顯示 `history gap verification budget exhausted`。這是預期行為（#204、#205）。
 
