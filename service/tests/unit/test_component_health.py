@@ -21,6 +21,17 @@ def test_atomic_status_round_trip_and_staleness(tmp_path):
     assert read_status(str(path), 10)["fresh"] is False
 
 
+def test_atomic_status_bytes_are_compact_sorted_json_and_newline(tmp_path):
+    """Issue 211: one write of ``json.dumps``; the file format is unchanged."""
+    path = tmp_path / "status.json"
+    nested = {"b": [1, 2.5, None], "a": {"z": "\u00e9", "y": True}}
+    payload = atomic_write_status(str(path), "history_service", "healthy", sync=nested)
+
+    expected = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+    assert path.read_text(encoding="utf-8") == expected
+    assert not list(tmp_path.glob(".status.json.*"))
+
+
 def test_status_reader_treats_missing_and_invalid_as_unknown(tmp_path):
     missing = read_status(str(tmp_path / "missing.json"), 10)
     assert missing["state"] == "unknown"

@@ -30,8 +30,9 @@ def atomic_write_status(path, component, state, **details):
             prefix=f".{os.path.basename(path)}.", delete=False,
         ) as output:
             temporary = output.name
-            json.dump(payload, output, separators=(",", ":"), sort_keys=True)
-            output.write("\n")
+            # Issue 211: serialize once and write once. ``json.dump`` streams
+            # many small writes; the bytes are the same.
+            output.write(json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n")
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
