@@ -29,6 +29,26 @@ def api(api_base):
     return _get
 
 
+@pytest.fixture(scope="session")
+def history_session_states(api_base) -> dict:
+    """Map ``SYMBOL_TF`` to the series ``session_state`` the service reports.
+
+    The history worker derives ``session_state`` from the broker quote
+    schedule. A series missing from the answer is not in the map, so the
+    caller applies the open-market rule (fail closed).
+    """
+    try:
+        payload = requests.get(f"{api_base}/rates/status", timeout=10).json()
+    except (requests.RequestException, ValueError):
+        return {}
+    states = {}
+    for key, entry in (payload.get("history") or {}).items():
+        history = entry.get("history") if isinstance(entry, dict) else None
+        if isinstance(history, dict) and isinstance(history.get("session_state"), str):
+            states[key.replace(":", "_")] = history["session_state"]
+    return states
+
+
 @pytest.fixture
 def readonly_headers():
     """Return readonly API headers when READONLY_API_KEY is configured."""

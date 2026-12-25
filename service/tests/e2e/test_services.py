@@ -87,11 +87,17 @@ def test_tick_data_freshness(docker_exec):
         f"Symbol={first_key}, time={ts_str}"
 
 
-def test_history_data_freshness():
+# Bound for a series whose broker session is closed (weekend or holiday).
+CLOSED_SESSION_MAX_AGE_SECONDS = 259200
+
+
+def test_history_data_freshness(history_session_states):
     """Latest history CSV entry must be within the last 900 seconds.
-    
+
     M5 bars complete 5 min after their timestamp + cycle timing,
     so data up to 10-12 min old is expected during normal operation.
+    When the service reports the series ``session_state`` as ``closed``,
+    the bound is 3 days instead.
     """
     history = load_settings().history_service
     paths = [Path(history.data_path) / f"{item.name}_M5.csv"
@@ -102,4 +108,8 @@ def test_history_data_freshness():
         assert not df.empty, f"Configured cache is empty: {path.name}"
         last_time = pd.to_datetime(df["time"].iloc[-1], utc=True)
         delta = (datetime.now(timezone.utc) - last_time).total_seconds()
-        assert delta < 900, f"Configured history {path.name} is {delta:.0f}s old"
+        closed = history_session_states.get(path.stem) == "closed"
+        maximum_age = CLOSED_SESSION_MAX_AGE_SECONDS if closed else 900
+        assert delta < maximum_age, (
+            f"Configured history {path.name} is {delta:.0f}s old "
+            f"(session {'closed' if closed else 'open'}, limit {maximum_age}s)")
