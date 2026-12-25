@@ -49,10 +49,13 @@ class TestInfrastructure:
             assert r.stdout.strip() == "OK", f"Folder {f} is missing"
 
     def test_required_files(self, docker_exec):
-        """Check that critical config files exist"""
+        """Check that critical config files exist.
+
+        ``accounts.json`` is optional private bootstrap input for
+        ``sync_mt5cfg.sh``; the data service does not read it.
+        """
         files = [
             "/app/service/config/settings.yaml",
-            "/app/service/config/accounts.json",
         ]
         for f in files:
             r = docker_exec(f"test -f {f} && echo 'OK' || echo 'MISSING'")

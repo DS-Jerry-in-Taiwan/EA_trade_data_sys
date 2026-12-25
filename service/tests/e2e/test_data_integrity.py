@@ -22,6 +22,8 @@ EXPECTED_CACHES = {
 }
 TIMEFRAME_SECONDS = {"M5": 300, "M15": 900, "H1": 3600, "D1": 86400}
 MAX_OPEN_AGE_SECONDS = {"M5": 900, "M15": 2700, "H1": 10800, "D1": 259200}
+# Bound for a series whose broker session is closed (weekend or holiday).
+MAX_CLOSED_AGE_SECONDS = 259200
 
 
 @pytest.fixture(scope="module")
@@ -140,8 +142,13 @@ class TestChronology:
                     bad[name] = "cache timestamps differ from broker history"
         assert not bad, f"Invalid cadence: {bad}"
 
-    def test_recent_data(self, history_data):
-        """Caches must be current; bounded weekend tolerance applies off-session."""
+    def test_recent_data(self, history_data, history_session_states):
+        """Caches must be current; bounded tolerance applies off-session.
+
+        Off-session means a weekend for non-crypto symbols, or a series whose
+        reported broker ``session_state`` is ``closed`` (for example a
+        holiday).
+        """
         stale = {}
         now = pd.Timestamp.now(tz=timezone.utc)
         for name, df in history_data.items():
@@ -155,7 +162,9 @@ class TestChronology:
                 not symbol.upper().startswith(("BTC", "ETH", "CRYPTO"))
                 and now.weekday() in {5, 6}
             ):
-                maximum_age = 259200
+                maximum_age = MAX_CLOSED_AGE_SECONDS
+            if history_session_states.get(name) == "closed":
+                maximum_age = max(maximum_age, MAX_CLOSED_AGE_SECONDS)
             if delta > maximum_age:
                 stale[name] = f"{delta:.0f}s old"
         assert not stale, f"Stale data: {stale}"
