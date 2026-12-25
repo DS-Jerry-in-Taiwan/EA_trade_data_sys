@@ -1,6 +1,6 @@
 # MT5 Trade Data Downloader (Linux/Docker)
 
-**版本**: v4.2.3 (2026-12-25)
+**版本**: v4.2.4 (2026-12-25)
 **描述**: 單一 repository、單一 application image 的 MT5 交易資料與受控執行服務。部署使用 `mt5-server`、`trade-data-service` 與 `execution-service` 三個容器；資料服務由 supervisor 管理三個職責分離的 process。
 
 ---
@@ -311,10 +311,11 @@ docker exec trade-data-service wine python /app/download.py
 | v4.2.1 | 2026-12-24 | M5 `minimum_bars` 調回 28800 |
 | v4.2.2 | 2026-12-25 | `/rates` 重用已讀取、已驗證的發佈：M5 `limit=500` 每個 request 從 91 ms 降到 2.5 ms，Gateway CPU 約從 18% 降到 4% |
 | v4.2.3 | 2026-12-25 | History tail cycle 約快 46%：沒有新 bar 時不重寫 CSV、tail 重疊檢查改用 int64、status JSON 一次寫入 |
+| v4.2.4 | 2026-12-25 | `/positions` 改由 session owner client 讀取，不再回 503；E2E 歷史資料新鮮度依回報的 session 狀態判斷，`accounts.json` 不再是必要檔案 |
 
 ---
 
-*README v4.2.3 — Updated 2026-12-25*
+*README v4.2.4 — Updated 2026-12-25*
 
 ## Read-only replay export
 
