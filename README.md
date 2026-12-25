@@ -1,6 +1,6 @@
 # MT5 Trade Data Downloader (Linux/Docker)
 
-**版本**: v3.1.0 (2026-11-16)
+**版本**: v4.2.3 (2026-12-25)
 **描述**: 單一 repository、單一 application image 的 MT5 交易資料與受控執行服務。部署使用 `mt5-server`、`trade-data-service` 與 `execution-service` 三個容器；資料服務由 supervisor 管理三個職責分離的 process。
 
 ---
@@ -88,6 +88,11 @@
 | D1 | 200 | 約 280 天 | |
 
 - `fetch_page_size` 必須 ≤ 5000。Session owner 會拒絕超過 5000 根的單次讀取；History Worker 啟動時檢查這個上限，超過就拒絕啟動（#208）。完整 M5 讀取是 6 頁，共用一個 `fetch_timeout_seconds`（10 秒）預算。
+
+### 快取讀寫成本
+
+- **`/rates/<symbol>` 重用已驗證的發佈（#213）**：Gateway 對同一份發佈只讀一次 CSV、只驗證一次。檔案的 inode、大小、mtime、ready marker 或 manifest 改變時，才重新讀取。所有 readiness 檢查和 forming bar 檢查仍然每個 request 都執行。
+- **History Worker 只在內容改變時寫 CSV（#212）**：沒有新 bar 的 tail cycle 不重寫 CSV，但仍然每個 cycle 發佈 ready marker 和 manifest，`publication_version` 照常遞增。重啟後的第一個 cycle 一定會寫一次。
 - 每個 series 的 `ready` 只看資料是否收齊且新鮮（Issue #199）。缺口只是附註，不會阻塞 `ready`，也不限制可用的 bar。
 - 重啟後，部分 series 的 M5 要幾輪（約 6–7 分鐘）重新驗證缺口才會回到 `ready`，期間 log 顯示 `history gap verification budget exhausted`。這是預期行為（#204、#205）。
 
@@ -303,10 +308,13 @@ docker exec trade-data-service wine python /app/download.py
 | v3.2.0 | 2026-12-05 | History session 與 cache provenance、UTC calendar 驗證、symbol mapping 綁定 MT5 帳號 |
 | v4.1.0 | 2026-12-06 | 發佈 Data API v1 OpenAPI contract 4.1.0 |
 | **v4.2.0** | **2026-12-24** | MT5 session owner、依 quote session 分類缺口、broker 例外日曆、per-series readiness、90 天保留量、M5 暫時保留到 65000 根、`fetch_page_size` 上限檢查 |
+| v4.2.1 | 2026-12-24 | M5 `minimum_bars` 調回 28800 |
+| v4.2.2 | 2026-12-25 | `/rates` 重用已讀取、已驗證的發佈：M5 `limit=500` 每個 request 從 91 ms 降到 2.5 ms，Gateway CPU 約從 18% 降到 4% |
+| v4.2.3 | 2026-12-25 | History tail cycle 約快 46%：沒有新 bar 時不重寫 CSV、tail 重疊檢查改用 int64、status JSON 一次寫入 |
 
 ---
 
-*README v4.2.0 — Updated 2026-12-24*
+*README v4.2.3 — Updated 2026-12-25*
 
 ## Read-only replay export
 
