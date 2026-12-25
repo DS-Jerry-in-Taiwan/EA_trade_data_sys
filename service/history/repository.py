@@ -2,6 +2,7 @@ import os
 import hashlib
 import json
 import fcntl
+import threading
 
 import pandas as pd
 
@@ -36,6 +37,12 @@ class HistoryRepository:
         self.publication_status = publication_status
         self.expected_provider_selection = expected_provider_selection
         self.expected_provider_evidence = expected_provider_evidence
+        # Parsed CSV per file, keyed on the file identity and the published
+        # marker and manifest.  The worker replaces files atomically, so a
+        # new publication always gets a new inode.  The frames are shared:
+        # callers must treat them as read-only.
+        self._frames = {}
+        self._frames_lock = threading.Lock()
 
     def read(self, symbol, timeframe):
         filepath = os.path.join(self.data_path, f'{symbol}_{timeframe}.csv')
@@ -174,7 +181,22 @@ class HistoryRepository:
                     raise HistoryNotReadyError
 
         try:
-            dataframe = pd.read_csv(filepath)
+            dataframe = self._read_csv_cached(filepath, published_source, manifest)
         except Exception as exc:
             raise HistoryReadError from exc
         return dataframe, published_source
+
+    def _read_csv_cached(self, filepath, published_source, manifest):
+        with open(filepath, 'rb') as handle:
+            stat = os.fstat(handle.fileno())
+            key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
+                   published_source,
+                   None if manifest is None else json.dumps(manifest, sort_keys=True))
+            with self._frames_lock:
+                cached = self._frames.get(filepath)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            dataframe = pd.read_csv(handle)
+        with self._frames_lock:
+            self._frames[filepath] = (key, dataframe)
+        return dataframe

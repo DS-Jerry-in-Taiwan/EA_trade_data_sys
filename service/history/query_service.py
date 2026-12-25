@@ -1,5 +1,7 @@
+import copy
 import json
 import math
+import threading
 
 import pandas as pd
 
@@ -21,6 +23,13 @@ class HistoryQueryService:
     def __init__(self, repository, now=None):
         self.repository = repository
         self._now = now or (lambda: pd.Timestamp.now(tz='UTC'))
+        # Validation result per series for the frame the repository returned
+        # last.  The repository returns the same frame object until the
+        # publication changes, so an identity match means the same data.
+        # The check for a forming bar depends on the clock and runs on every
+        # request.
+        self._validated = {}
+        self._validated_lock = threading.Lock()
 
     def get_rates(self, symbol, timeframe='M5', limit=None, days='0',
                   start_time=None, end_time=None):
@@ -53,7 +62,7 @@ class HistoryQueryService:
         except HistoryReadError:
             return self._error('Unable to read market data', 500)
 
-        validated, error = self._validate(dataframe, published_source, timeframe)
+        validated, error = self._validate_cached(symbol, dataframe, published_source, timeframe)
         if error:
             return error
         available_range = self._available_range(validated)
@@ -84,7 +93,7 @@ class HistoryQueryService:
             'count': len(dataframe.index),
         }
 
-    def _validate(self, dataframe, published_source, timeframe):
+    def _validate_publication(self, dataframe, published_source, timeframe):
         required = (*self.COLUMNS, self.SOURCE_COLUMN)
         missing = [column for column in required if column not in dataframe.columns]
         if missing:
@@ -120,11 +129,39 @@ class HistoryQueryService:
         seconds = self.TIMEFRAME_SECONDS[timeframe]
         epochs = result['time'].map(lambda value: int(value.timestamp()))
         cadence = result['time'].diff().dropna().dt.total_seconds()
-        forming = (result['time'] + pd.Timedelta(seconds=seconds) > self._now()).any()
-        if (epochs % seconds != 0).any() or (cadence % seconds != 0).any() or forming:
-            return None, self._error('Invalid market data', 422,
-                                     detail='CSV contains future, forming, misaligned, or invalid-cadence bars')
+        if (epochs % seconds != 0).any() or (cadence % seconds != 0).any():
+            return None, self._cadence_error()
         return result, None
+
+    def _validate(self, dataframe, published_source, timeframe):
+        result, error = self._validate_publication(dataframe, published_source, timeframe)
+        if error:
+            return None, error
+        return self._check_forming(result, timeframe)
+
+    def _validate_cached(self, symbol, dataframe, published_source, timeframe):
+        key = (symbol, timeframe)
+        with self._validated_lock:
+            cached = self._validated.get(key)
+        if cached is not None and cached[0] is dataframe and cached[1] == published_source:
+            result, error = cached[2], cached[3]
+        else:
+            result, error = self._validate_publication(dataframe, published_source, timeframe)
+            with self._validated_lock:
+                self._validated[key] = (dataframe, published_source, result, error)
+        if error:
+            return None, copy.deepcopy(error)
+        return self._check_forming(result, timeframe)
+
+    def _check_forming(self, result, timeframe):
+        seconds = self.TIMEFRAME_SECONDS[timeframe]
+        if (result['time'] + pd.Timedelta(seconds=seconds) > self._now()).any():
+            return None, self._cadence_error()
+        return result, None
+
+    def _cadence_error(self):
+        return self._error('Invalid market data', 422,
+                           detail='CSV contains future, forming, misaligned, or invalid-cadence bars')
 
     @staticmethod
     def _parse_integer(value, name, minimum, maximum, optional=False):
