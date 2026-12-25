@@ -3,7 +3,9 @@ from typing import List, Optional
 from service.config import Settings, load_settings
 from service.infrastructure.mt5.client_factory import build_mt5_client
 from service.infrastructure.mt5.session import AccountSessionTransition
-from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
+from service.infrastructure.mt5.symbol_resolver import (
+    TRANSIENT_RESOLUTION_REASONS, SymbolResolutionError,
+)
 from service.trade_query.contracts import TradeQueryError
 from service.trade_query.mt5_deal_mapper import map_mt5_deal
 from service.domain.trades.models import DealRecord, DealSummary
@@ -139,7 +141,7 @@ class AccountService:
         try:
             return operation()
         except SymbolResolutionError as exc:
-            if exc.reason in {'resolver_not_initialized', 'symbol_catalog_unavailable'}:
+            if exc.reason in TRANSIENT_RESOLUTION_REASONS:
                 raise TradeQueryError('mt5_unavailable', 'MT5 symbol catalog is unavailable', 503) from exc
             if exc.reason in {'ambiguous_broker_symbol', 'ambiguous_logical_alias'}:
                 raise TradeQueryError('ambiguous_symbol', 'Symbol mapping is ambiguous', 409) from exc

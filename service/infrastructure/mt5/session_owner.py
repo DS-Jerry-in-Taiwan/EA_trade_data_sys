@@ -19,6 +19,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from .evidence import EvidenceState
+from .symbol_resolver import SYMBOL_RESOLUTION_REASONS, SymbolResolutionError
 
 
 PROTOCOL_VERSION = 1
@@ -259,6 +260,12 @@ class SessionOwner:
             return {"version": PROTOCOL_VERSION, "ok": True, "op": operation, "result": _json_value(result)}
         except SessionOwnerError as exc:
             return self._error(exc.code, str(exc))
+        except SymbolResolutionError as exc:
+            # Only the fixed reason crosses the wire. The exception text also
+            # names broker symbols.
+            if exc.reason in SYMBOL_RESOLUTION_REASONS:
+                return self._error(exc.reason)
+            return self._error("read_failed")
         except Exception:
             # The wire must never expose transport details, account identity or
             # exception text from the RPyC endpoint.
@@ -476,11 +483,14 @@ class SessionOwner:
 
     def _broker_symbol(self, symbol):
         """Accept logical names and validated broker names from existing readers."""
-        from .symbol_resolver import SymbolResolutionError
         try:
             return self.client.resolve(symbol)
-        except SymbolResolutionError:
-            logical = self.client.logical_symbol(symbol)
+        except SymbolResolutionError as first:
+            try:
+                logical = self.client.logical_symbol(symbol)
+            except SymbolResolutionError:
+                # Not a broker name either: keep the logical name's reason.
+                raise first from None
             return self.client.resolve(logical)
 
     def _tick(self, symbol):

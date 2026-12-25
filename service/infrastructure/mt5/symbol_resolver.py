@@ -75,6 +75,34 @@ class SymbolMappingSnapshot:
         )
 
 
+# Every ``SymbolResolutionError.reason``. The session owner sends one of these
+# as the wire error code, and the owner client rebuilds the exception from it.
+SYMBOL_RESOLUTION_REASONS = frozenset({
+    "ambiguous_broker_symbol",
+    "ambiguous_logical_alias",
+    "configured_alias_unavailable",
+    "mapping_session_mismatch",
+    "provider_mapping_incomplete",
+    "provider_mapping_missing",
+    "provider_symbol_unavailable",
+    "resolver_not_initialized",
+    "routing_session_mismatch",
+    "symbol_catalog_unavailable",
+    "unsupported_broker_symbol",
+    "unsupported_symbol",
+})
+
+
+# Reasons that describe the MT5 session, not the symbol. They clear after a
+# reconnect or an account reconciliation, so callers answer 503, not 404.
+TRANSIENT_RESOLUTION_REASONS = frozenset({
+    "mapping_session_mismatch",
+    "resolver_not_initialized",
+    "routing_session_mismatch",
+    "symbol_catalog_unavailable",
+})
+
+
 class SymbolResolutionError(ValueError):
     """A logical symbol has no unambiguous, catalog-validated broker name."""
 
@@ -330,4 +358,7 @@ class SymbolResolver:
         )
 
 
-__all__ = ["SymbolMappingSnapshot", "SymbolResolutionError", "SymbolResolver"]
+__all__ = [
+    "SYMBOL_RESOLUTION_REASONS", "SymbolMappingSnapshot", "SymbolResolutionError",
+    "SymbolResolver", "TRANSIENT_RESOLUTION_REASONS",
+]

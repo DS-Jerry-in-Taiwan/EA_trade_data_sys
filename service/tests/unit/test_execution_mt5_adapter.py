@@ -226,6 +226,8 @@ def test_missing_risk_facts_stay_unknown_and_invalid_margin_is_null(margin):
     ("ambiguous_broker_symbol", 404, "symbol_not_found"),
     ("symbol_catalog_unavailable", 503, "mt5_unavailable"),
     ("resolver_not_initialized", 503, "mt5_unavailable"),
+    ("mapping_session_mismatch", 503, "mt5_unavailable"),
+    ("routing_session_mismatch", 503, "mt5_unavailable"),
 ])
 def test_symbol_resolution_errors_have_stable_public_codes(reason, status, code):
     class FailedResolver(Client):
