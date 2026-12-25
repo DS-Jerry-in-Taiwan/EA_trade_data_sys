@@ -93,41 +93,46 @@ class AccountService:
         if not self._connected():
             return _session_not_ready(self.mt5_client)
 
-        def read(module):
-            self._ensure_resolver()
-            if symbol:
-                broker_symbol = self.mt5_client.resolve(symbol)
-                positions = module.positions_get(symbol=broker_symbol)
-            else:
-                positions = module.positions_get()
-            result = []
-            for p in positions or ():
-                origin = {}
-                if self.settings.symbol_routing is not None:
-                    native = getattr(p, 'symbol', None)
-                    snapshot = self.mt5_client.mapping_snapshot
-                    if not native or snapshot is None or not snapshot.ready:
-                        raise TradeQueryError('mt5_unavailable', 'Position origin is unavailable', 503)
-                    origin = {'broker_symbol': native,
-                              'session_fingerprint': snapshot.session_fingerprint}
-                result.append({
-                    **origin,
-                    'ticket': getattr(p, 'ticket', None),
-                    'symbol': self._public_symbol(getattr(p, 'symbol', symbol)),
-                    'type': 'BUY' if getattr(p, 'type', 0) == 0 else 'SELL',
-                    'volume': getattr(p, 'volume', None),
-                    'price_open': getattr(p, 'price_open', None),
-                    'price_current': getattr(p, 'price_current', None),
-                    'sl': getattr(p, 'sl', None),
-                    'tp': getattr(p, 'tp', None),
-                    'profit': _round_number(getattr(p, 'profit', None), 2),
-                    'swap': _round_number(getattr(p, 'swap', None), 2),
-                    'time': _to_utc_iso(getattr(p, 'time', None)),
-                    'comment': getattr(p, 'comment', '')
-                })
-            return result
+        # The owner client turns the callable given to ``call`` into one wire
+        # request: the callable gets a request builder, not the MT5 module.
+        # So each ``_call`` makes one MT5 read and returns it, and the result
+        # is shaped after the call.
+        self._call(lambda _module: self._ensure_resolver())
+        if symbol:
+            broker_symbol = self._translate_query_failure(
+                lambda: self.mt5_client.resolve(symbol))
+            positions = self._call(lambda module: module.positions_get(symbol=broker_symbol))
+        else:
+            positions = self._call(lambda module: module.positions_get())
+        return self._translate_query_failure(lambda: self._shape_positions(positions, symbol))
 
-        return self._call(read)
+    def _shape_positions(self, positions, symbol):
+        result = []
+        for p in positions or ():
+            origin = {}
+            if self.settings.symbol_routing is not None:
+                native = getattr(p, 'symbol', None)
+                snapshot = self.mt5_client.mapping_snapshot
+                if not native or snapshot is None or not snapshot.ready:
+                    raise TradeQueryError('mt5_unavailable', 'Position origin is unavailable', 503)
+                origin = {'broker_symbol': native,
+                          'session_fingerprint': snapshot.session_fingerprint}
+            result.append({
+                **origin,
+                'ticket': getattr(p, 'ticket', None),
+                'symbol': self._public_symbol(getattr(p, 'symbol', symbol)),
+                'type': 'BUY' if getattr(p, 'type', 0) == 0 else 'SELL',
+                'volume': getattr(p, 'volume', None),
+                'price_open': getattr(p, 'price_open', None),
+                'price_current': getattr(p, 'price_current', None),
+                'sl': getattr(p, 'sl', None),
+                'tp': getattr(p, 'tp', None),
+                'profit': _round_number(getattr(p, 'profit', None), 2),
+                'swap': _round_number(getattr(p, 'swap', None), 2),
+                'time': _to_utc_iso(getattr(p, 'time', None)),
+                'comment': getattr(p, 'comment', '')
+            })
+        return result
 
     def _translate_query_failure(self, operation):
         """Keep transport/catalog details inside the trade-query service."""
