@@ -1,4 +1,5 @@
 import os
+import hashlib
 import tempfile
 import time
 import signal
@@ -134,6 +135,9 @@ class HistoryService:
         # (start, end). In memory only: a restart may report a gap once more.
         self.metrics = default_metrics
         self._reported_gaps = {}
+        # Issue 211: content fingerprint and file stat of the CSV this worker
+        # last wrote, per path. In memory only: a restart writes once more.
+        self._csv_written = {}
         os.makedirs(self.data_path, exist_ok=True)
 
     def _get_timeframe_attr(self, tf_str):
@@ -200,7 +204,13 @@ class HistoryService:
             return False
         # The tail must share at least one actual bar with the cache, so
         # the stitch point is verified rather than inferred from bounds.
-        return bool(fetched.min() <= cached.max() and fetched.isin(set(cached)).any())
+        # Issue 211: compare int64 nanoseconds, not a Python set of Timestamps.
+        fetched_ns = fetched.dt.as_unit('ns').astype('int64').to_numpy()
+        cached_ns = cached.dt.as_unit('ns').astype('int64').to_numpy()
+        if cached_ns.size == 0:
+            return False
+        return bool(fetched_ns.min() <= cached_ns.max()
+                    and np.isin(fetched_ns, cached_ns).any())
 
     def _set_status(self, symbol, timeframe, state, **details):
         generation = details.get('session_generation') or self._session_generation() or 1
@@ -785,6 +795,42 @@ class HistoryService:
                 os.unlink(temp_path)
 
     @staticmethod
+    def _frame_fingerprint(dataframe):
+        """Digest of everything ``to_csv`` writes: columns, dtypes, values."""
+        digest = hashlib.sha256()
+        digest.update(repr((list(dataframe.columns),
+                            [str(dtype) for dtype in dataframe.dtypes])).encode())
+        digest.update(pd.util.hash_pandas_object(dataframe, index=True).to_numpy().tobytes())
+        return digest.hexdigest()
+
+    @staticmethod
+    def _file_stamp(filepath):
+        try:
+            stat = os.stat(filepath)
+        except OSError:
+            return None
+        return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+    def _write_csv_if_changed(self, dataframe, filepath):
+        """Write the CSV unless this worker already wrote these exact bytes.
+
+        Issue 211: ``to_csv`` of the full cache is most of a tail cycle. The
+        same frame (columns, dtypes, values) gives the same bytes, so the
+        write is skipped only when the fingerprint matches the last write and
+        the file still has the stat that write left. Returns True if written.
+        """
+        fingerprint = self._frame_fingerprint(dataframe)
+        last = self._csv_written.get(filepath)
+        if last is not None and last == (fingerprint, self._file_stamp(filepath)):
+            return False
+        self._csv_written.pop(filepath, None)
+        self._atomic_write_csv(dataframe, filepath)
+        stamp = self._file_stamp(filepath)
+        if stamp is not None:
+            self._csv_written[filepath] = (fingerprint, stamp)
+        return True
+
+    @staticmethod
     def _ready_path(filepath):
         return f'{filepath}.ready'
 
@@ -1032,7 +1078,7 @@ class HistoryService:
                     status = ('ready' if len(final_df) >= minimum and source_sufficient
                               else 'insufficient')
                     if not final_df.empty:
-                        self._atomic_write_csv(final_df, filepath)
+                        self._write_csv_if_changed(final_df, filepath)
                         if self._session_generation() != generation:
                             raise AccountSessionTransition(
                                 'MT5 account session changed before history publication'

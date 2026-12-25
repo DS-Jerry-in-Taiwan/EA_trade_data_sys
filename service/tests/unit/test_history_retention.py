@@ -316,3 +316,134 @@ def test_tail_must_share_an_actual_bar_with_the_cache():
     check = HistoryService._tail_overlaps_cache
     assert check(pd.DataFrame({'time': shifted}), cached, False, identity, 'BTCUSDm') is False
     assert check(pd.DataFrame({'time': aligned}), cached, False, identity, 'BTCUSDm') is True
+
+
+# Issue 211: tail cycle cost.
+
+def _set_overlap_reference(rates, old_df):
+    """The pre-211 rule: a Python set of cached Timestamps."""
+    fetched = pd.to_datetime(pd.to_numeric(rates['time'], errors='coerce'),
+                             unit='s', utc=True, errors='coerce')
+    cached = pd.to_datetime(old_df['time'], utc=True, errors='coerce')
+    if fetched.isna().any() or cached.isna().any():
+        return False
+    return bool(fetched.min() <= cached.max() and fetched.isin(set(cached)).any())
+
+
+def _overlap_frames(fetched_seconds, cached_seconds):
+    rates = pd.DataFrame({'time': fetched_seconds})
+    cached = pd.to_datetime(pd.Series(cached_seconds, dtype='int64'), unit='s', utc=True)
+    old_df = pd.DataFrame({'time': cached.map(lambda t: t.isoformat())})
+    return rates, old_df
+
+
+@pytest.mark.parametrize('seed', range(20))
+def test_tail_overlap_int64_matches_the_set_rule(seed):
+    rng = np.random.default_rng(seed)
+    base = 1_780_000_000 // 300 * 300
+    cached = np.sort(rng.choice(np.arange(0, 3000) * 300 + base, size=500, replace=False))
+    shift = int(rng.integers(-40, 3100)) * 300
+    fetched = np.arange(23) * 300 + base + shift
+    rates, old_df = _overlap_frames(fetched, cached)
+    expected = _set_overlap_reference(rates, old_df)
+    got = HistoryService._tail_overlaps_cache(rates, old_df, False, ('BTCUSDm', 1), 'BTCUSDm')
+    assert got is expected
+
+
+@pytest.mark.parametrize('case', ['one_shared_bar', 'adjacent_no_shared_bar', 'all_after',
+                                  'nat_in_cache', 'nat_in_tail', 'empty_cache'])
+def test_tail_overlap_int64_edge_cases_match_the_set_rule(case):
+    step = 300
+    base = 1_780_000_000 // step * step
+    cached = list(np.arange(100) * step + base)
+    fetched = {
+        'one_shared_bar': np.arange(23) * step + cached[-1],
+        'adjacent_no_shared_bar': np.arange(23) * step + cached[-1] + step,
+        'all_after': np.arange(23) * step + cached[-1] + 10 * step,
+        'nat_in_cache': np.arange(23) * step + cached[-5],
+        'nat_in_tail': np.arange(23) * step + cached[-5],
+        'empty_cache': np.arange(23) * step + base,
+    }[case]
+    rates, old_df = _overlap_frames(fetched, [] if case == 'empty_cache' else cached)
+    if case == 'nat_in_cache':
+        old_df.loc[3, 'time'] = 'not-a-time'
+    if case == 'nat_in_tail':
+        rates = rates.astype({'time': object})
+        rates.loc[2, 'time'] = 'x'
+    expected = False if case == 'empty_cache' else _set_overlap_reference(rates, old_df)
+    got = HistoryService._tail_overlaps_cache(rates, old_df, False, ('BTCUSDm', 1), 'BTCUSDm')
+    assert got is expected
+    assert got is (case == 'one_shared_bar')
+
+
+def _stamp(path):
+    stat = path.stat()
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def test_tail_cycle_without_a_new_bar_does_not_rewrite_the_csv(tmp_path):
+    client = Client(_series('M5', 2000))
+    service = _service(tmp_path, client, minimum=600)
+    csv = tmp_path / 'history' / 'BTC_M5.csv'
+    service.fetch_incremental(now=NOW)
+    first_bytes = csv.read_bytes()
+    # The first tail cycle may write once: a full read and a merge from the
+    # CSV can differ in dtype (datetime unit) while the bytes are the same.
+    service.fetch_incremental(now=NOW + timedelta(minutes=1))
+    assert csv.read_bytes() == first_bytes
+    steady = _stamp(csv)
+
+    service.fetch_incremental(now=NOW + timedelta(minutes=2))
+
+    status = service.get_sync_status()['BTC:M5']
+    assert status['state'] == 'ready'
+    assert _stamp(csv) == steady
+    assert csv.read_bytes() == first_bytes
+    # The cache is still published, and its manifest matches the status.
+    manifest = json.loads((tmp_path / 'history' / 'BTC_M5.csv.ready.meta').read_text())
+    assert manifest['publication_version'] == status['publication_version'] == 3
+
+
+def test_tail_cycle_with_a_new_bar_writes_the_same_bytes_as_a_full_write(tmp_path):
+    client = Client(_series('M5', 2000))
+    service = _service(tmp_path, client, minimum=600)
+    csv = tmp_path / 'history' / 'BTC_M5.csv'
+    service.fetch_incremental(now=NOW)
+    service.fetch_incremental(now=NOW + timedelta(minutes=1))
+    first = _stamp(csv)
+
+    later = NOW + timedelta(minutes=5)
+    client.mt5.rates = _series('M5', 2001, end=later)
+    service.fetch_incremental(now=later)
+
+    assert _stamp(csv) != first
+    status = service.get_sync_status()['BTC:M5']
+    assert status['state'] == 'ready'
+    written = pd.read_csv(csv)
+    assert len(written) == status['bars']
+    # A fresh worker (empty fingerprint memory) writes identical bytes.
+    fresh_bytes = csv.read_bytes()
+    (tmp_path / 'fresh').mkdir()
+    other = _service(tmp_path / 'fresh', Client(client.mt5.rates), minimum=600)
+    other.fetch_incremental(now=later)
+    assert (tmp_path / 'fresh' / 'history' / 'BTC_M5.csv').read_bytes() == fresh_bytes
+
+
+def test_csv_changed_by_someone_else_is_written_again(tmp_path):
+    client = Client(_series('M5', 2000))
+    service = _service(tmp_path, client, minimum=600)
+    csv = tmp_path / 'history' / 'BTC_M5.csv'
+    service.fetch_incremental(now=NOW)
+    service.fetch_incremental(now=NOW + timedelta(minutes=1))
+    good = csv.read_bytes()
+    # Another process replaces the file (same bytes, new inode and mtime).
+    replacement = csv.with_name('replacement.tmp')
+    replacement.write_bytes(good)
+    replacement.replace(csv)
+    outside = _stamp(csv)
+
+    service.fetch_incremental(now=NOW + timedelta(minutes=1))
+
+    # The stat no longer matches the worker's last write, so it writes again.
+    assert _stamp(csv) != outside
+    assert csv.read_bytes() == good
