@@ -485,8 +485,12 @@ class SessionOwner:
         """Accept logical names and validated broker names from existing readers."""
         try:
             return self.client.resolve(symbol)
-        except SymbolResolutionError:
-            logical = self.client.logical_symbol(symbol)
+        except SymbolResolutionError as first:
+            try:
+                logical = self.client.logical_symbol(symbol)
+            except SymbolResolutionError:
+                # Not a broker name either: keep the logical name's reason.
+                raise first from None
             return self.client.resolve(logical)
 
     def _tick(self, symbol):

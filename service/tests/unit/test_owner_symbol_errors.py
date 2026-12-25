@@ -158,6 +158,31 @@ def test_wire_error_carries_the_reason_and_no_exception_text():
     assert client.is_resolved("XAUUSDm") is False
 
 
+@pytest.mark.parametrize("reason", [
+    "mapping_session_mismatch", "routing_session_mismatch",
+    "resolver_not_initialized", "symbol_catalog_unavailable",
+])
+def test_session_state_reasons_stay_503(reason):
+    # These describe the MT5 session, not the symbol. Before this change the
+    # owner sent them as read_failed, so the API answered 503.
+    class Unbound(CatalogClient):
+        def resolve(self, symbol):
+            raise SymbolResolutionError(symbol, reason)
+
+    settings = Settings.from_mapping({
+        "tick_service": {"symbols": ["XAUUSDm"]},
+        "history_service": {"symbols": [{"name": "XAUUSDm"}]},
+    }, environ={})
+    owner = SessionOwner(client=Unbound(CatalogMT5((), [])), configured_symbols=("XAUUSDm",))
+    client = OwnerClient(socket_factory=lambda *_: OwnerSocket(owner, []))
+    service = AccountService(settings=settings, mt5_client=client)
+
+    with pytest.raises(TradeQueryError) as error:
+        service.get_positions("XAUUSDm")
+
+    assert (error.value.code, error.value.status) == ("mt5_unavailable", 503)
+
+
 def test_unlisted_reason_stays_read_failed():
     class Broken(CatalogClient):
         def resolve(self, symbol):
@@ -182,3 +207,22 @@ def test_every_raised_reason_has_a_wire_code():
         raised.update(re.findall(r'\("(\w+)", (?:\(\)|broker_names)\)', source))
 
     assert raised == SYMBOL_RESOLUTION_REASONS
+
+
+class TickMT5(CatalogMT5):
+    def symbol_info_tick(self, symbol):
+        return SimpleNamespace(bid=1.0, ask=2.0, last=0.0, volume=0, time=1)
+
+
+@pytest.mark.parametrize("catalog,symbol,reason", [
+    (("XAUUSD", "XAUUSD.sim"), "XAUUSDm", "ambiguous_broker_symbol"),
+    (("XAUUSD.sim",), "NOPE", "unsupported_symbol"),
+])
+def test_named_read_keeps_the_logical_reason(catalog, symbol, reason):
+    owner = SessionOwner(client=CatalogClient(TickMT5(catalog, [])), configured_symbols=("XAUUSDm",))
+    client = OwnerClient(socket_factory=lambda *_: OwnerSocket(owner, []))
+
+    with pytest.raises(SymbolResolutionError) as error:
+        client.call(lambda mt5: mt5.symbol_info_tick(symbol))
+
+    assert error.value.reason == reason

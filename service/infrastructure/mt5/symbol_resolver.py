@@ -93,6 +93,16 @@ SYMBOL_RESOLUTION_REASONS = frozenset({
 })
 
 
+# Reasons that describe the MT5 session, not the symbol. They clear after a
+# reconnect or an account reconciliation, so callers answer 503, not 404.
+TRANSIENT_RESOLUTION_REASONS = frozenset({
+    "mapping_session_mismatch",
+    "resolver_not_initialized",
+    "routing_session_mismatch",
+    "symbol_catalog_unavailable",
+})
+
+
 class SymbolResolutionError(ValueError):
     """A logical symbol has no unambiguous, catalog-validated broker name."""
 
@@ -350,5 +360,5 @@ class SymbolResolver:
 
 __all__ = [
     "SYMBOL_RESOLUTION_REASONS", "SymbolMappingSnapshot", "SymbolResolutionError",
-    "SymbolResolver",
+    "SymbolResolver", "TRANSIENT_RESOLUTION_REASONS",
 ]

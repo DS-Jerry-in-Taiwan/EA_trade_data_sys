@@ -11,7 +11,9 @@ from hashlib import sha256
 from service.domain.trades.errors import DealMappingError
 from service.trade_query.mt5_deal_mapper import map_mt5_deal
 from service.infrastructure.mt5.session import AccountSessionGuard, AccountSessionTransition
-from service.infrastructure.mt5.symbol_resolver import SymbolResolutionError
+from service.infrastructure.mt5.symbol_resolver import (
+    TRANSIENT_RESOLUTION_REASONS, SymbolResolutionError,
+)
 from service.config.time import BrokerTimeSettings, normalize_mt5_epoch, normalize_mt5_wire
 
 from .contracts import contract_error, decimal_wire, now_wire, restore_order_intent, timestamp_wire, validate_order
@@ -114,7 +116,7 @@ class MT5ExecutionAdapter:
         except ConnectionError as exc:
             raise ExecutionError("mt5_unavailable", "MT5 is unavailable", status=503) from exc
         except SymbolResolutionError as exc:
-            if exc.reason in {"symbol_catalog_unavailable", "resolver_not_initialized"}:
+            if exc.reason in TRANSIENT_RESOLUTION_REASONS:
                 raise ExecutionError("mt5_unavailable", "MT5 symbol catalog is unavailable", status=503) from exc
             raise ExecutionError("symbol_not_found", "Symbol is unavailable or ambiguous", status=404) from exc
 
