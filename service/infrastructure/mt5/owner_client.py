@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from .session_owner import DEFAULT_SOCKET_PATH, PROTOCOL_VERSION
+from .symbol_resolver import SYMBOL_RESOLUTION_REASONS, SymbolResolutionError
 
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -245,7 +246,7 @@ class OwnerClient:
     def is_resolved(self, logical_name):
         try:
             self.resolve(logical_name)
-        except OwnerClientError:
+        except (OwnerClientError, SymbolResolutionError):
             return False
         return True
 
@@ -282,7 +283,8 @@ class OwnerClient:
             raise OwnerClientError("unsupported_operation", "operation must be callable or named")
         try:
             request = operation(self._mt5)
-        except OwnerClientError:
+        except (OwnerClientError, SymbolResolutionError):
+            # The callable may resolve a symbol first. Keep that failure.
             raise
         except Exception as exc:
             raise OwnerClientError("unsupported_operation", "operation could not be translated") from exc
@@ -336,7 +338,7 @@ class OwnerClient:
             raise
         except (OSError, socket.timeout) as exc:
             raise OwnerClientError("owner_unavailable") from exc
-        return self.handle_line(raw)
+        return self.handle_line(raw, symbol=fields.get("symbol"))
 
     def _exchange(self, request):
         try:
@@ -369,7 +371,7 @@ class OwnerClient:
             except Exception:
                 pass
 
-    def handle_line(self, line):
+    def handle_line(self, line, *, symbol=None):
         """Validate one owner response line and return its result payload."""
         if not isinstance(line, (bytes, bytearray)) or len(line) > self.max_response_bytes:
             raise OwnerClientError("malformed_response")
@@ -383,6 +385,9 @@ class OwnerClient:
             error = response.get("error")
             code = error.get("code") if isinstance(error, Mapping) else "owner_error"
             code = code or "owner_error"
+            if isinstance(code, str) and code in SYMBOL_RESOLUTION_REASONS:
+                # Same exception as the in-process client raises.
+                raise SymbolResolutionError(symbol, code)
             # Name the owner's code (and its fixed-text reason) so a rejected
             # request is not reported as an unavailable owner.
             reason = error.get("message") if isinstance(error, Mapping) else None
